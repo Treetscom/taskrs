@@ -1,15 +1,15 @@
-use std::sync::Arc;
-
 use crate::{config::Config, error::AppError};
 
+pub type RedisPool = bb8::Pool<redis::Client>;
+
+/// SHOULD BE CHEAP TO COPY!
+/// So only Arc, Box or other smart
+/// pointers are allowed in here.
 #[derive(Debug, Clone)]
 pub struct AppState {
-    pub redis: bb8::Pool<redis::Client>,
+    pub redis: RedisPool,
     pub nats: async_nats::Client,
 }
-
-/// `Arc`-wrapped [`AppState`] for sharing across tasks.
-pub type SharedState = Arc<AppState>;
 
 impl AppState {
     /// Build the Redis pool and the NATS connection from `config`.
@@ -19,5 +19,17 @@ impl AppState {
         let nats = async_nats::connect(&config.nats_url).await?;
 
         Ok(Self { redis, nats })
+    }
+}
+
+impl From<AppState> for () {
+    fn from(_: AppState) -> Self {
+        ()
+    }
+}
+
+impl From<AppState> for RedisPool {
+    fn from(state: AppState) -> Self {
+        state.redis
     }
 }

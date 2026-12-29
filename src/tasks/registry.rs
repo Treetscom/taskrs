@@ -1,0 +1,69 @@
+use std::{collections::HashMap, pin::Pin, sync::Arc};
+
+use crate::{
+    error::{AppError, AppResult},
+    tasks::task::Task,
+};
+
+/// A boxed, `Send` future produced by a task handler function.
+type TaskFuture = Pin<Box<dyn Future<Output = AppResult<()>> + Send + 'static>>;
+
+/// Type-erased handler: deserializes the payload, then runs the user's
+/// function. It takes only raw bytes (no JetStream `Message`), so dispatch
+/// is decoupled from NATS acking and handlers are unit-testable.
+type TaskHandler = dyn Fn(&[u8]) -> TaskFuture + Send + Sync;
+
+#[derive(Clone)]
+pub struct TaskRegistry<C: Clone> {
+    handlers: HashMap<String, Arc<TaskHandler>>,
+    context: C,
+}
+
+impl<C: Clone + Send + Sync + 'static> TaskRegistry<C> {
+    pub fn new(context: C) -> Self {
+        Self {
+            handlers: HashMap::new(),
+            context,
+        }
+    }
+
+    pub fn task_names(&self) -> Vec<String> {
+        self.handlers.keys().cloned().collect()
+    }
+
+    pub fn register<T>(&mut self) -> AppResult<()>
+    where
+        T: Task,
+        T::Context: From<C>,
+    {
+        let context = self.context.clone();
+        if self.handlers.contains_key(T::TASK_NAME) {
+            return Err(AppError::TaskAlreadyRegistered(T::TASK_NAME.to_string()));
+        }
+        self.handlers.insert(
+            T::TASK_NAME.to_string(),
+            Arc::new(move |payload: &[u8]| {
+                let context = context.clone();
+                let payload = payload.to_vec();
+                Box::pin(async move {
+                    let input: T::Payload = serde_json::from_slice(&payload)?;
+                    T::handle(T::Context::from(context), input).await?;
+                    Ok(())
+                })
+            }),
+        );
+        Ok(())
+    }
+
+    /// Look up the handler for `subject` and run it on `payload`.
+    ///
+    /// Pure dispatch: no ack/nak/term side effects. The caller owns the
+    /// JetStream message lifecycle based on the returned `Result`
+    /// (see [`AppError::is_permanent`]).
+    pub async fn execute(&self, subject: &str, payload: &[u8]) -> AppResult<()> {
+        let Some(handler) = self.handlers.get(subject) else {
+            return Err(AppError::TaskNotFound(subject.to_owned()));
+        };
+        handler(payload).await
+    }
+}
