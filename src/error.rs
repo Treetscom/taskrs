@@ -17,13 +17,8 @@ impl AppError {
 /// Errors that can occur in the application.
 #[derive(Debug, Error)]
 pub enum AppError {
-    /// Failed to open or build a connection to Redis.
-    #[error("redis error: {0}")]
-    Redis(#[from] redis::RedisError),
-
-    /// Failed to check out a connection from the Redis pool.
-    #[error("redis pool error: {0}")]
-    RedisPool(#[from] bb8::RunError<redis::RedisError>),
+    #[error("Cannot send to the channel: {0}")]
+    TokioChannelError(String),
 
     /// Failed to connect to NATS.
     #[error("nats error: {0}")]
@@ -66,6 +61,11 @@ pub enum AppError {
 
     #[error("Engine hasn't been started. Call startup first.")]
     NatsEngineNotStarted,
+
+    #[error(
+        "listen method invoked on a cloned instance. Listen should only be called from the first instance only"
+    )]
+    InMemoryClonedListen,
 
     #[error("generic error: {0}")]
     GenericError(#[from] Box<dyn std::error::Error + Send + Sync + 'static>),

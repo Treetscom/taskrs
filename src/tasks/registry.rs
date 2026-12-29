@@ -1,5 +1,7 @@
 use std::{collections::HashMap, pin::Pin, sync::Arc};
 
+use tracing::{Instrument, info_span};
+
 use crate::{
     error::{AppError, AppResult},
     tasks::task::Task,
@@ -31,6 +33,7 @@ impl<C: Clone + Send + Sync + 'static> TaskRegistry<C> {
         self.handlers.keys().cloned().collect()
     }
 
+    #[tracing::instrument(skip(self), fields(task = T::TASK_NAME))]
     pub fn register<T>(&mut self) -> AppResult<()>
     where
         T: Task,
@@ -38,6 +41,7 @@ impl<C: Clone + Send + Sync + 'static> TaskRegistry<C> {
     {
         let context = self.context.clone();
         if self.handlers.contains_key(T::TASK_NAME) {
+            tracing::warn!(task = T::TASK_NAME, "task already registered");
             return Err(AppError::TaskAlreadyRegistered(T::TASK_NAME.to_string()));
         }
         self.handlers.insert(
@@ -45,13 +49,22 @@ impl<C: Clone + Send + Sync + 'static> TaskRegistry<C> {
             Arc::new(move |payload: &[u8]| {
                 let context = context.clone();
                 let payload = payload.to_vec();
-                Box::pin(async move {
-                    let input: T::Payload = serde_json::from_slice(&payload)?;
-                    T::handle(T::Context::from(context), input).await?;
-                    Ok(())
-                })
+                let span = info_span!(
+                    "task.handle",
+                    task = T::TASK_NAME,
+                    payload_len = payload.len()
+                );
+                Box::pin(
+                    async move {
+                        let input: T::Payload = serde_json::from_slice(&payload)?;
+                        T::handle(T::Context::from(context), input).await?;
+                        Ok(())
+                    }
+                    .instrument(span),
+                )
             }),
         );
+        tracing::debug!(task = T::TASK_NAME, "task registered");
         Ok(())
     }
 
@@ -60,6 +73,10 @@ impl<C: Clone + Send + Sync + 'static> TaskRegistry<C> {
     /// Pure dispatch: no ack/nak/term side effects. The caller owns the
     /// JetStream message lifecycle based on the returned `Result`
     /// (see [`AppError::is_permanent`]).
+    #[tracing::instrument(
+        skip(self, payload),
+        fields(subject = %subject, payload_len = payload.len())
+    )]
     pub async fn execute(&self, subject: &str, payload: &[u8]) -> AppResult<()> {
         let Some(handler) = self.handlers.get(subject) else {
             return Err(AppError::TaskNotFound(subject.to_owned()));

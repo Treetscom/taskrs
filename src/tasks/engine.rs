@@ -19,7 +19,7 @@ pub trait TaskEngine {
 
     /// Full listening/execute loop.
     fn listen<C: Clone + Send + Sync + 'static>(
-        &self,
+        self,
         registry: TaskRegistry<C>,
     ) -> impl Future<Output = AppResult<()>>;
 }
