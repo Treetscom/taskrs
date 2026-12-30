@@ -4,10 +4,7 @@ use async_nats::jetstream::{AckKind, consumer, stream};
 use futures_util::StreamExt;
 use tracing::{Instrument, info_span};
 
-use crate::{
-    nats_error::NatsError,
-    tasks::{TaskEngine, TaskRegistry},
-};
+use crate::{TaskRegistry, engine::TaskEngine, nats_error::NatsError};
 
 #[derive(Clone)]
 pub struct NatsTaskEngine {
@@ -47,7 +44,7 @@ impl TaskEngine for NatsTaskEngine {
     #[tracing::instrument(skip(self, payload), fields(task = T::TASK_NAME))]
     async fn send<T>(&self, payload: &T::Payload) -> crate::error::TaskrsResult<()>
     where
-        T: crate::tasks::Task,
+        T: crate::task::Task,
     {
         self.js
             .publish(

@@ -2,10 +2,7 @@ use std::{collections::HashMap, pin::Pin, sync::Arc};
 
 use tracing::{Instrument, info_span};
 
-use crate::{
-    error::{TaskrsError, TaskrsResult},
-    tasks::task::Task,
-};
+use crate::{Task, TaskrsError, TaskrsResult};
 
 /// A boxed, `Send` future produced by a task handler function.
 type TaskFuture = Pin<Box<dyn Future<Output = TaskrsResult<()>> + Send + 'static>>;
@@ -57,7 +54,7 @@ impl<C: Clone + Send + Sync + 'static> TaskRegistry<C> {
                 Box::pin(
                     async move {
                         let input: T::Payload = serde_json::from_slice(&payload)?;
-                        T::handle(T::Context::from(context), input).await?;
+                        T::handle(T::Context::from(context), input).await;
                         Ok(())
                     }
                     .instrument(span),

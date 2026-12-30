@@ -1,7 +1,4 @@
-use crate::{
-    error::TaskrsResult,
-    tasks::{Task, TaskRegistry},
-};
+use crate::{Task, TaskRegistry, TaskrsResult};
 
 pub trait TaskEngine {
     fn startup(&mut self) -> impl std::future::Future<Output = TaskrsResult<()>> + Send {

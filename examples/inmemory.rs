@@ -16,6 +16,7 @@ impl Task for SimpleTask {
     type Payload = SimpleTaskInput;
     type Output = ();
     type Context = ();
+    type Error = ();
 
     #[tracing::instrument(skip(data), fields(task = Self::TASK_NAME))]
     async fn handle(_ctx: Self::Context, data: Self::Payload) -> Result<Self::Output, TaskrsError> {
