@@ -19,7 +19,7 @@ impl Task for SimpleTask {
     type Error = std::io::Error;
 
     #[tracing::instrument(skip(data), fields(task = Self::TASK_NAME))]
-    async fn handle(_ctx: Self::Context, data: Self::Payload) -> Result<Self::Output, Self::Error> {
+    async fn handle((): Self::Context, data: Self::Payload) -> Result<Self::Output, Self::Error> {
         tracing::info!(?data, "got data");
         Ok(())
     }
