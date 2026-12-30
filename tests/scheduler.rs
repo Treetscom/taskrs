@@ -16,6 +16,7 @@ struct RecordInput {
     value: u32,
 }
 
+#[allow(clippy::unused_async_trait_impl)]
 impl Task for RecordTask {
     const TASK_NAME: &'static str = "test.record";
     type Payload = RecordInput;
@@ -23,12 +24,9 @@ impl Task for RecordTask {
     type Context = Arc<Mutex<Vec<u32>>>;
     type Error = std::io::Error;
 
-    fn handle(
-        ctx: Self::Context,
-        data: Self::Payload,
-    ) -> impl std::future::Future<Output = Result<Self::Output, Self::Error>> + Send {
+    async fn handle(ctx: Self::Context, data: Self::Payload) -> Result<Self::Output, Self::Error> {
         ctx.lock().unwrap().push(data.value);
-        std::future::ready(Ok(()))
+        Ok(())
     }
 }
 

@@ -14,6 +14,7 @@ struct DoubleInput {
     value: u32,
 }
 
+#[allow(clippy::unused_async_trait_impl)]
 impl Task for DoubleTask {
     const TASK_NAME: &'static str = "test.double";
     type Payload = DoubleInput;
@@ -21,17 +22,15 @@ impl Task for DoubleTask {
     type Context = ();
     type Error = std::io::Error;
 
-    fn handle(
-        _ctx: Self::Context,
-        data: Self::Payload,
-    ) -> impl std::future::Future<Output = Result<Self::Output, Self::Error>> + Send {
-        std::future::ready(Ok(data.value * 2))
+    async fn handle(_ctx: Self::Context, data: Self::Payload) -> Result<Self::Output, Self::Error> {
+        Ok(data.value * 2)
     }
 }
 
 #[derive(Clone, Copy)]
 struct FailingTask;
 
+#[allow(clippy::unused_async_trait_impl)]
 impl Task for FailingTask {
     const TASK_NAME: &'static str = "test.failing";
     type Payload = ();
@@ -43,11 +42,11 @@ impl Task for FailingTask {
         OnErrorDecision::Drop
     }
 
-    fn handle(
+    async fn handle(
         _ctx: Self::Context,
         _data: Self::Payload,
-    ) -> impl std::future::Future<Output = Result<Self::Output, Self::Error>> + Send {
-        std::future::ready(Err(std::io::Error::other("boom")))
+    ) -> Result<Self::Output, Self::Error> {
+        Err(std::io::Error::other("boom"))
     }
 }
 

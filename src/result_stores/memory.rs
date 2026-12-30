@@ -40,6 +40,7 @@ mod tests {
 
     struct DoubleTask;
 
+    #[allow(clippy::unused_async_trait_impl)]
     impl Task for DoubleTask {
         const TASK_NAME: &'static str = "test.double";
         type Payload = u32;
@@ -47,11 +48,11 @@ mod tests {
         type Context = ();
         type Error = std::io::Error;
 
-        fn handle(
+        async fn handle(
             _ctx: Self::Context,
             data: Self::Payload,
-        ) -> impl std::future::Future<Output = Result<Self::Output, Self::Error>> + Send {
-            std::future::ready(Ok(data * 2))
+        ) -> Result<Self::Output, Self::Error> {
+            Ok(data * 2)
         }
     }
 

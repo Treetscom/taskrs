@@ -19,6 +19,10 @@ pub trait Task {
         OnErrorDecision::Retry
     }
 
+    // Declared as `impl Future` (not `async fn`) so the returned
+    // future is guaranteed `Send`: the registry spawns handlers on
+    // worker threads. Implementations should still write
+    // `async fn handle(...)` — it desugars to exactly this shape.
     fn handle(
         context: Self::Context,
         data: Self::Payload,

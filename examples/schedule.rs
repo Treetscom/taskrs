@@ -1,0 +1,115 @@
+//! Scheduling example: a [`Scheduler`] dispatching tasks from an
+//! in-memory schedule source.
+//!
+//! ```sh
+//! cargo run --example schedule
+//! ```
+//!
+//! The worker (`listen`) runs in the background while `main` runs
+//! the scheduler loop. Schedules are added once at startup; the
+//! scheduler re-queries the source every `update_interval` and
+//! sends whatever is due. The three triggers below all fire:
+//! cron every second, interval every two seconds, and a one-shot
+//! three seconds from startup.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::Utc;
+use taskrs::{
+    InMemoryEngine, InMemoryResultStore, InMemoryScheduleSource, ScheduleSource, ScheduledTask,
+    Scheduler, Task, TaskEngine, TaskRegistry, Trigger,
+};
+
+#[derive(Clone, Copy)]
+pub struct PingTask;
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct PingInput {
+    pub message: String,
+}
+
+#[allow(clippy::unused_async_trait_impl)]
+impl Task for PingTask {
+    const TASK_NAME: &'static str = "example.schedule.ping";
+    type Payload = PingInput;
+    type Output = ();
+    type Context = ();
+    type Error = std::io::Error;
+
+    async fn handle(_ctx: Self::Context, data: Self::Payload) -> Result<Self::Output, Self::Error> {
+        tracing::info!(message = %data.message, "ping");
+        Ok(())
+    }
+}
+
+#[tokio::main]
+async fn main() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .init();
+
+    let source = InMemoryScheduleSource::new();
+    source
+        .add_schedule(
+            ScheduledTask::new::<PingTask>(
+                // Six-field cron: sec min hour dom month dow.
+                Trigger::Cron("0 * * * * *".to_owned()),
+                PingInput {
+                    message: "cron".to_owned(),
+                },
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    source
+        .add_schedule(
+            ScheduledTask::new::<PingTask>(
+                Trigger::Interval(chrono::Duration::seconds(2)),
+                PingInput {
+                    message: "interval".to_owned(),
+                },
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    source
+        .add_schedule(
+            ScheduledTask::new::<PingTask>(
+                Trigger::At(Utc::now() + chrono::Duration::seconds(3)),
+                PingInput {
+                    message: "once".to_owned(),
+                },
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    let mut registry = TaskRegistry::new(());
+    registry.register::<PingTask>().unwrap();
+    let engine = InMemoryEngine::new();
+    let store = InMemoryResultStore::new();
+
+    // Worker: handles tasks the scheduler sends.
+    let scheduler_engine = engine.clone();
+    tokio::task::spawn(async move {
+        engine.listen(registry, store).await.unwrap();
+    });
+
+    let mut scheduler = Scheduler::new(
+        scheduler_engine,
+        vec![Arc::new(source) as Arc<dyn ScheduleSource>],
+    );
+    scheduler.startup().await.unwrap();
+    // Refresh every minute (default), check readiness every 200ms.
+    scheduler
+        .run(None, Some(Duration::from_millis(200)), false, None)
+        .await
+        .unwrap();
+}
