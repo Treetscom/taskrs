@@ -1,6 +1,6 @@
 use thiserror::Error;
 
-use crate::nats_error::NatsError;
+use crate::{nats_error::NatsError, task::OnErrorDecision};
 
 pub type TaskrsResult<T> = Result<T, TaskrsError>;
 
@@ -56,6 +56,9 @@ pub enum TaskrsError {
         "listen method invoked on a cloned instance. Listen should only be called from the first instance only"
     )]
     InMemoryClonedListen,
+
+    #[error("Error when executing a task: {0:?}")]
+    UserTask(OnErrorDecision),
 
     /// Any other, handler-defined failure. Construct it directly
     /// (`TaskrsError::Other(..)`) or via `Err("...".into())`.

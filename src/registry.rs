@@ -54,7 +54,15 @@ impl<C: Clone + Send + Sync + 'static> TaskRegistry<C> {
                 Box::pin(
                     async move {
                         let input: T::Payload = serde_json::from_slice(&payload)?;
-                        T::handle(T::Context::from(context), input).await;
+                        let result = T::handle(T::Context::from(context), input).await;
+                        match result {
+                            Ok(_) => {}
+                            Err(err) => {
+                                let decision = T::on_error(&err);
+                                tracing::error!(error = %err, decision = ?decision, "Got error when processing message.");
+                                return Err(TaskrsError::UserTask(decision));
+                            }
+                        }
                         Ok(())
                     }
                     .instrument(span),

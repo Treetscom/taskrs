@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use taskrs::{InMemoryEngine, Task, TaskEngine, TaskRegistry, TaskrsError};
+use taskrs::{InMemoryEngine, Task, TaskEngine, TaskRegistry};
 
 #[derive(Clone, Copy)]
 pub struct SimpleTask;
@@ -16,10 +16,10 @@ impl Task for SimpleTask {
     type Payload = SimpleTaskInput;
     type Output = ();
     type Context = ();
-    type Error = ();
+    type Error = std::io::Error;
 
     #[tracing::instrument(skip(data), fields(task = Self::TASK_NAME))]
-    async fn handle(_ctx: Self::Context, data: Self::Payload) -> Result<Self::Output, TaskrsError> {
+    async fn handle(_ctx: Self::Context, data: Self::Payload) -> Result<Self::Output, Self::Error> {
         tracing::info!(?data, "got data");
         Ok(())
     }
