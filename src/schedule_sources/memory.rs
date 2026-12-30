@@ -104,4 +104,64 @@ mod tests {
         source.delete_schedule(schedule.schedule_id).await.unwrap();
         assert_eq!(source.get_schedules().await.unwrap(), Vec::new());
     }
+
+    #[tokio::test]
+    async fn with_schedules_starts_prepopulated() {
+        let schedule =
+            ScheduledTask::new::<DummyTask>(Trigger::Cron("0 * * * * *".to_owned()), 1).unwrap();
+        let source = InMemoryScheduleSource::with_schedules(vec![schedule.clone()]);
+        assert_eq!(source.get_schedules().await.unwrap(), vec![schedule]);
+    }
+
+    #[tokio::test]
+    async fn empty_source_has_no_schedules_and_default_hooks_succeed() {
+        let source = InMemoryScheduleSource::new();
+        assert_eq!(source.get_schedules().await.unwrap(), Vec::new());
+        source.startup().await.unwrap();
+        source.shutdown().await.unwrap();
+        let schedule =
+            ScheduledTask::new::<DummyTask>(Trigger::Interval(chrono::Duration::seconds(60)), 7)
+                .unwrap();
+        source.pre_send(&schedule).await.unwrap();
+        source.post_send(&schedule).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn re_adding_same_id_replaces_instead_of_duplicating() {
+        let source = InMemoryScheduleSource::new();
+        let id = uuid::Uuid::new_v4();
+        let first = ScheduledTask::with_id::<DummyTask>(
+            id,
+            Trigger::Interval(chrono::Duration::seconds(60)),
+            1,
+        )
+        .unwrap();
+        let second = ScheduledTask::with_id::<DummyTask>(
+            id,
+            Trigger::Interval(chrono::Duration::seconds(30)),
+            2,
+        )
+        .unwrap();
+        source.add_schedule(first).await.unwrap();
+        source.add_schedule(second.clone()).await.unwrap();
+        assert_eq!(source.get_schedules().await.unwrap(), vec![second]);
+    }
+
+    #[tokio::test]
+    async fn deleting_an_unknown_id_is_a_noop() {
+        let source = InMemoryScheduleSource::new();
+        source.delete_schedule(uuid::Uuid::new_v4()).await.unwrap();
+        assert_eq!(source.get_schedules().await.unwrap(), Vec::new());
+    }
+
+    #[tokio::test]
+    async fn clones_share_the_same_schedule_list() {
+        let source = InMemoryScheduleSource::new();
+        let clone = source.clone();
+        let schedule =
+            ScheduledTask::new::<DummyTask>(Trigger::Interval(chrono::Duration::seconds(60)), 7)
+                .unwrap();
+        source.add_schedule(schedule.clone()).await.unwrap();
+        assert_eq!(clone.get_schedules().await.unwrap(), vec![schedule]);
+    }
 }

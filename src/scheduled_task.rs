@@ -76,3 +76,124 @@ fn validate_trigger(trigger: &Trigger) -> TaskrsResult<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Task;
+
+    struct DummyTask;
+
+    #[allow(clippy::unused_async_trait_impl)]
+    impl Task for DummyTask {
+        const TASK_NAME: &'static str = "test.dummy";
+        type Payload = u32;
+        type Output = ();
+        type Context = ();
+        type Error = std::io::Error;
+
+        async fn handle(
+            _ctx: Self::Context,
+            _data: Self::Payload,
+        ) -> Result<Self::Output, Self::Error> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn new_accepts_all_valid_triggers() {
+        let at = chrono::Utc::now();
+        for trigger in [
+            Trigger::Cron("0 * * * * *".to_owned()),
+            Trigger::Cron("*/5 * * * * *".to_owned()),
+            Trigger::Interval(chrono::Duration::seconds(1)),
+            Trigger::Interval(chrono::Duration::seconds(60)),
+            Trigger::At(at),
+        ] {
+            let task = ScheduledTask::new::<DummyTask>(trigger.clone(), 7).unwrap();
+            assert_eq!(task.task_name, "test.dummy");
+            assert_eq!(task.trigger, trigger);
+            assert_eq!(task.payload, serde_json::json!(7));
+            assert_ne!(task.schedule_id, Uuid::nil());
+        }
+    }
+
+    #[test]
+    fn new_rejects_invalid_cron() {
+        let err =
+            ScheduledTask::new::<DummyTask>(Trigger::Cron("not a cron".to_owned()), 7).unwrap_err();
+        assert!(matches!(err, TaskrsError::InvalidSchedule(_)), "{err}");
+        assert!(err.to_string().contains("not a cron"), "{err}");
+
+        // Five-field (classic) cron is rejected: the parser wants six.
+        let err =
+            ScheduledTask::new::<DummyTask>(Trigger::Cron("* * * * *".to_owned()), 7).unwrap_err();
+        assert!(matches!(err, TaskrsError::InvalidSchedule(_)), "{err}");
+    }
+
+    #[test]
+    fn new_rejects_sub_second_and_negative_intervals() {
+        for interval in [
+            chrono::Duration::zero(),
+            chrono::Duration::milliseconds(999),
+            chrono::Duration::seconds(-5),
+        ] {
+            let err = ScheduledTask::new::<DummyTask>(Trigger::Interval(interval), 7).unwrap_err();
+            assert!(matches!(err, TaskrsError::InvalidSchedule(_)), "{err}");
+            assert!(err.to_string().contains("at least 1 second"), "{err}");
+        }
+    }
+
+    #[test]
+    fn with_id_keeps_the_caller_chosen_id() {
+        let id = Uuid::new_v4();
+        let task = ScheduledTask::with_id::<DummyTask>(
+            id,
+            Trigger::Interval(chrono::Duration::seconds(30)),
+            3,
+        )
+        .unwrap();
+        assert_eq!(task.schedule_id, id);
+        assert_eq!(task.payload, serde_json::json!(3));
+    }
+
+    #[test]
+    fn with_id_still_validates_the_trigger() {
+        let err = ScheduledTask::with_id::<DummyTask>(
+            Uuid::new_v4(),
+            Trigger::Interval(chrono::Duration::zero()),
+            3,
+        )
+        .unwrap_err();
+        assert!(matches!(err, TaskrsError::InvalidSchedule(_)));
+    }
+
+    #[test]
+    fn serde_round_trip_for_each_trigger_kind() {
+        let triggers = [
+            Trigger::Cron("0 * * * * *".to_owned()),
+            Trigger::Interval(chrono::Duration::seconds(90)),
+            Trigger::At(DateTime::from_timestamp(1_700_000_000, 0).unwrap()),
+        ];
+        for trigger in triggers {
+            let task = ScheduledTask::new::<DummyTask>(trigger, 7).unwrap();
+            let decoded: ScheduledTask =
+                serde_json::from_str(&serde_json::to_string(&task).unwrap()).unwrap();
+            assert_eq!(decoded, task);
+        }
+    }
+
+    #[test]
+    fn equality_distinguishes_triggers_and_payloads() {
+        let a =
+            ScheduledTask::new::<DummyTask>(Trigger::Interval(chrono::Duration::seconds(60)), 1)
+                .unwrap();
+        let b =
+            ScheduledTask::new::<DummyTask>(Trigger::Interval(chrono::Duration::seconds(60)), 2)
+                .unwrap();
+        assert_ne!(a, b);
+        let mut same = a.clone();
+        same.schedule_id = Uuid::new_v4();
+        assert_ne!(a, same);
+    }
+}
