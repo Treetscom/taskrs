@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use taskrs::{
-    InMemoryEngine, InMemoryResultStore, ResultStore, Task, TaskEngine, TaskMeta, TaskRegistry,
-    TaskResult, TaskrsError, TaskrsMessage,
+    InMemoryEngine, InMemoryResultStore, JsonSerializer, ResultStore, Task, TaskEngine, TaskMeta,
+    TaskRegistry, TaskResult, TaskrsError, TaskrsMessage,
 };
 
 #[derive(Clone, Copy)]
@@ -71,6 +71,35 @@ fn listen_background(
     store: InMemoryResultStore,
 ) -> tokio::task::JoinHandle<taskrs::TaskrsResult<()>> {
     tokio::spawn(async move { engine.listen(registry, store).await })
+}
+
+#[tokio::test]
+async fn engine_with_explicit_serializer_round_trips() {
+    let seen: Arc<Mutex<Vec<u32>>> = Arc::new(Mutex::new(Vec::new()));
+    let mut registry = TaskRegistry::new(seen.clone());
+    registry.register::<RecordTask>().unwrap();
+
+    let engine = InMemoryEngine::new_with_serializer(JsonSerializer);
+    let sender = engine.clone();
+    let store = InMemoryResultStore::new();
+    let listen_store = store.clone();
+    let listen = tokio::spawn(async move { engine.listen(registry, listen_store).await });
+
+    let task_id = sender
+        .send::<RecordTaskMeta>(RecordInput { value: 5 })
+        .await
+        .unwrap();
+    assert_eq!(
+        wait_for_result(&store, task_id).await,
+        TaskResult::Success {
+            task_id,
+            output: serde_json::json!(5),
+        }
+    );
+    assert_eq!(*seen.lock().unwrap(), vec![5]);
+
+    drop(sender);
+    listen.abort();
 }
 
 async fn wait_for_result(store: &InMemoryResultStore, task_id: uuid::Uuid) -> TaskResult {

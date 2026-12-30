@@ -9,10 +9,12 @@ use crate::{
 /// A boxed, `Send` future produced by a task handler function.
 type TaskFuture = Pin<Box<dyn Future<Output = TaskrsResult<TaskResult>> + Send + 'static>>;
 
-/// Type-erased handler: deserializes the payload, then runs the user's
-/// function. It takes only raw bytes (no `JetStream` `Message`), so dispatch
-/// is decoupled from NATS acking and handlers are unit-testable.
-type TaskHandler = dyn Fn(&[u8]) -> TaskFuture + Send + Sync;
+/// Type-erased handler: converts the envelope's `serde_json::Value`
+/// payload into the task's typed payload, then runs the user's
+/// function. It takes a decoded envelope (no wire bytes, no
+/// `JetStream` `Message`), so dispatch is decoupled from both the
+/// wire format and NATS acking, and handlers are unit-testable.
+type TaskHandler = dyn Fn(TaskrsMessage<serde_json::Value>) -> TaskFuture + Send + Sync;
 
 #[derive(Clone)]
 pub struct TaskRegistry<C: Clone> {
@@ -52,30 +54,29 @@ impl<C: Clone + Send + Sync + 'static> TaskRegistry<C> {
         }
         self.handlers.insert(
             T::Meta::TASK_NAME.to_string(),
-            Arc::new(move |payload: &[u8]| {
+            Arc::new(move |msg: TaskrsMessage<serde_json::Value>| {
                 let context = context.clone();
-                let payload = payload.to_vec();
                 let span = info_span!(
                     "task.handle",
                     task = T::Meta::TASK_NAME,
-                    payload_len = payload.len(),
                     task_id = tracing::field::Empty
                 );
                 let record_span = span.clone();
                 Box::pin(
                     async move {
-                        let input: TaskrsMessage<<T::Meta as TaskMeta>::Payload> = serde_json::from_slice(&payload)?;
-                        record_span.record("task_id", tracing::field::display(input.task_id));
-                        match T::handle(T::Context::from(context), input.payload).await {
+                        let payload: <T::Meta as TaskMeta>::Payload =
+                            serde_json::from_value(msg.payload)?;
+                        record_span.record("task_id", tracing::field::display(msg.task_id));
+                        match T::handle(T::Context::from(context), payload).await {
                             Ok(output) => Ok(TaskResult::Success {
-                                task_id: input.task_id,
+                                task_id: msg.task_id,
                                 output: serde_json::to_value(output)?,
                             }),
                             Err(err) => {
                                 let decision = T::on_error(&err);
                                 tracing::error!(error = %err, decision = ?decision, "Got error when processing message.");
                                 Ok(TaskResult::Error {
-                                    task_id: input.task_id,
+                                    task_id: msg.task_id,
                                     message: err.to_string(),
                                     decision,
                                 })
@@ -90,18 +91,18 @@ impl<C: Clone + Send + Sync + 'static> TaskRegistry<C> {
         Ok(())
     }
 
-    #[tracing::instrument(
-        skip(self, payload),
-        fields(subject = %subject, payload_len = payload.len())
-    )]
+    #[tracing::instrument(skip(self, msg))]
     /// Pure dispatch: no ack/nak/term side effects and no result
-    /// storage. Handler failures are returned as `TaskResult::Error`
-    /// (not `Err`); `Err` is only for unparsable envelopes and
-    /// unknown subjects, where no `task_id` is available.
-    pub async fn execute(&self, subject: &str, payload: &[u8]) -> TaskrsResult<TaskResult> {
-        let Some(handler) = self.handlers.get(subject) else {
-            return Err(TaskrsError::TaskNotFound(subject.to_owned()));
+    /// storage. The envelope is already decoded by the engine's
+    /// serializer; the handler converts its `serde_json::Value`
+    /// payload into the task's typed payload. Handler failures are
+    /// returned as `TaskResult::Error` (not `Err`); `Err` is only for
+    /// payloads that don't match the task's payload type and for
+    /// unknown task names.
+    pub async fn execute(&self, msg: TaskrsMessage<serde_json::Value>) -> TaskrsResult<TaskResult> {
+        let Some(handler) = self.handlers.get(&msg.task_name) else {
+            return Err(TaskrsError::TaskNotFound(msg.task_name));
         };
-        handler(payload).await
+        handler(msg).await
     }
 }
