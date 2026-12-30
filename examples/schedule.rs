@@ -18,7 +18,7 @@ use std::time::Duration;
 use chrono::Utc;
 use taskrs::{
     InMemoryEngine, InMemoryResultStore, InMemoryScheduleSource, ScheduleSource, ScheduledTask,
-    Scheduler, Task, TaskEngine, TaskRegistry, Trigger,
+    Scheduler, Task, TaskEngine, TaskMeta, TaskRegistry, Trigger,
 };
 
 #[derive(Clone, Copy)]
@@ -29,15 +29,23 @@ pub struct PingInput {
     pub message: String,
 }
 
-#[allow(clippy::unused_async_trait_impl)]
-impl Task for PingTask {
+pub struct PingTaskMeta;
+
+impl TaskMeta for PingTaskMeta {
     const TASK_NAME: &'static str = "example.schedule.ping";
     type Payload = PingInput;
     type Output = ();
-    type Context = ();
     type Error = std::io::Error;
+}
 
-    async fn handle(_ctx: Self::Context, data: Self::Payload) -> Result<Self::Output, Self::Error> {
+#[allow(clippy::unused_async_trait_impl)]
+impl Task for PingTask {
+    type Meta = PingTaskMeta;
+    type Context = ();
+    async fn handle(
+        _ctx: Self::Context,
+        data: <Self::Meta as TaskMeta>::Payload,
+    ) -> Result<<Self::Meta as TaskMeta>::Output, <Self::Meta as TaskMeta>::Error> {
         tracing::info!(message = %data.message, "ping");
         Ok(())
     }
@@ -55,7 +63,7 @@ async fn main() {
     let source = InMemoryScheduleSource::new();
     source
         .add_schedule(
-            ScheduledTask::new::<PingTask>(
+            ScheduledTask::new::<PingTaskMeta>(
                 // Six-field cron: sec min hour dom month dow.
                 Trigger::Cron("0 * * * * *".to_owned()),
                 PingInput {
@@ -68,7 +76,7 @@ async fn main() {
         .unwrap();
     source
         .add_schedule(
-            ScheduledTask::new::<PingTask>(
+            ScheduledTask::new::<PingTaskMeta>(
                 Trigger::Interval(chrono::Duration::seconds(2)),
                 PingInput {
                     message: "interval".to_owned(),
@@ -80,7 +88,7 @@ async fn main() {
         .unwrap();
     source
         .add_schedule(
-            ScheduledTask::new::<PingTask>(
+            ScheduledTask::new::<PingTaskMeta>(
                 Trigger::At(Utc::now() + chrono::Duration::seconds(3)),
                 PingInput {
                     message: "once".to_owned(),

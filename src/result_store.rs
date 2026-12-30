@@ -3,7 +3,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{OnErrorDecision, Task, TaskrsError, TaskrsResult};
+use crate::{OnErrorDecision, TaskrsError, TaskrsResult, task::TaskMeta};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TaskResult<T = serde_json::Value> {
@@ -76,7 +76,7 @@ pub trait ResultStore: Send + Sync {
     /// `TaskResult<T::Output>`. The error side stays untyped (message
     /// plus decision), since `T::Error` is not serializable in
     /// general.
-    fn wait_result_typed<T: Task>(
+    fn wait_result_typed<T: TaskMeta>(
         &self,
         task_id: Uuid,
         check_interval: Option<Duration>,
@@ -128,25 +128,16 @@ mod tests {
     };
 
     use super::*;
-    use crate::{OnErrorDecision, Task};
+    use crate::{OnErrorDecision, TaskMeta};
     use uuid::Uuid;
 
-    struct DoubleTask;
+    struct DoubleTaskMeta;
 
-    #[allow(clippy::unused_async_trait_impl)]
-    impl Task for DoubleTask {
+    impl TaskMeta for DoubleTaskMeta {
         const TASK_NAME: &'static str = "test.double";
         type Payload = u32;
         type Output = u32;
-        type Context = ();
         type Error = std::io::Error;
-
-        async fn handle(
-            _ctx: Self::Context,
-            data: Self::Payload,
-        ) -> Result<Self::Output, Self::Error> {
-            Ok(data * 2)
-        }
     }
 
     /// Records how many results were stored; can be told to fail.
@@ -260,7 +251,7 @@ mod tests {
             .await
             .unwrap();
         let err = store
-            .wait_result_typed::<DoubleTask>(task_id, None, Some(Duration::from_secs(1)))
+            .wait_result_typed::<DoubleTaskMeta>(task_id, None, Some(Duration::from_secs(1)))
             .await
             .unwrap_err();
         assert!(matches!(err, TaskrsError::Json(_)), "{err}");

@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use taskrs::{
-    InMemoryEngine, InMemoryResultStore, ResultStore, Task, TaskEngine, TaskRegistry, TaskResult,
-    TaskrsError, TaskrsMessage,
+    InMemoryEngine, InMemoryResultStore, ResultStore, Task, TaskEngine, TaskMeta, TaskRegistry,
+    TaskResult, TaskrsError, TaskrsMessage,
 };
 
 #[derive(Clone, Copy)]
@@ -15,15 +15,23 @@ struct RecordInput {
     value: u32,
 }
 
-#[allow(clippy::unused_async_trait_impl)]
-impl Task for RecordTask {
+struct RecordTaskMeta;
+
+impl TaskMeta for RecordTaskMeta {
     const TASK_NAME: &'static str = "test.record";
     type Payload = RecordInput;
     type Output = u32;
-    type Context = Arc<Mutex<Vec<u32>>>;
     type Error = std::io::Error;
+}
 
-    async fn handle(ctx: Self::Context, data: Self::Payload) -> Result<Self::Output, Self::Error> {
+#[allow(clippy::unused_async_trait_impl)]
+impl Task for RecordTask {
+    type Meta = RecordTaskMeta;
+    type Context = Arc<Mutex<Vec<u32>>>;
+    async fn handle(
+        ctx: Self::Context,
+        data: <Self::Meta as TaskMeta>::Payload,
+    ) -> Result<<Self::Meta as TaskMeta>::Output, <Self::Meta as TaskMeta>::Error> {
         ctx.lock().unwrap().push(data.value);
         Ok(data.value)
     }
@@ -32,17 +40,24 @@ impl Task for RecordTask {
 #[derive(Clone, Copy)]
 struct RetryingTask;
 
-#[allow(clippy::unused_async_trait_impl)]
-impl Task for RetryingTask {
+struct RetryingTaskMeta;
+
+impl TaskMeta for RetryingTaskMeta {
     const TASK_NAME: &'static str = "test.retrying";
     type Payload = ();
     type Output = ();
-    type Context = Arc<Mutex<usize>>;
     type Error = std::io::Error;
+}
 
+#[allow(clippy::unused_async_trait_impl)]
+impl Task for RetryingTask {
+    type Meta = RetryingTaskMeta;
+    type Context = Arc<Mutex<usize>>;
     // Default `on_error` is Retry: nothing terminal is stored.
-
-    async fn handle(ctx: Self::Context, _data: Self::Payload) -> Result<Self::Output, Self::Error> {
+    async fn handle(
+        ctx: Self::Context,
+        _data: <Self::Meta as TaskMeta>::Payload,
+    ) -> Result<<Self::Meta as TaskMeta>::Output, <Self::Meta as TaskMeta>::Error> {
         *ctx.lock().unwrap() += 1;
         Err(std::io::Error::other("always fails"))
     }
@@ -87,7 +102,7 @@ async fn send_inner_honours_a_caller_chosen_task_id() {
     sender
         .send_inner(TaskrsMessage {
             task_id,
-            task_name: RecordTask::TASK_NAME.to_owned(),
+            task_name: RecordTaskMeta::TASK_NAME.to_owned(),
             payload: RecordInput { value: 5 },
         })
         .await
@@ -132,7 +147,7 @@ async fn unknown_subject_and_malformed_payload_do_not_kill_the_loop() {
     sender
         .send_inner(TaskrsMessage {
             task_id: uuid::Uuid::new_v4(),
-            task_name: RecordTask::TASK_NAME.to_owned(),
+            task_name: RecordTaskMeta::TASK_NAME.to_owned(),
             payload: serde_json::json!({ "value": "not a number" }),
         })
         .await
@@ -140,7 +155,7 @@ async fn unknown_subject_and_malformed_payload_do_not_kill_the_loop() {
 
     // A well-formed task after the bad ones still runs.
     let task_id = sender
-        .send::<RecordTask>(RecordInput { value: 9 })
+        .send::<RecordTaskMeta>(RecordInput { value: 9 })
         .await
         .unwrap();
     assert_eq!(
@@ -168,7 +183,7 @@ async fn retrying_task_stores_nothing_until_it_succeeds() {
     let listen_store = store.clone();
     let listen = tokio::spawn(async move { engine.listen(registry, listen_store).await });
 
-    let task_id = sender.send::<RetryingTask>(()).await.unwrap();
+    let task_id = sender.send::<RetryingTaskMeta>(()).await.unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(
         *calls.lock().unwrap() >= 1,
@@ -192,11 +207,11 @@ async fn two_sends_get_distinct_task_ids() {
     let listen = listen_background(engine, registry, store.clone());
 
     let first = sender
-        .send::<RecordTask>(RecordInput { value: 1 })
+        .send::<RecordTaskMeta>(RecordInput { value: 1 })
         .await
         .unwrap();
     let second = sender
-        .send::<RecordTask>(RecordInput { value: 2 })
+        .send::<RecordTaskMeta>(RecordInput { value: 2 })
         .await
         .unwrap();
     assert_ne!(first, second);

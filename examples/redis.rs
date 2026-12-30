@@ -18,7 +18,7 @@
 
 use std::time::Duration;
 
-use taskrs::{InMemoryEngine, RedisResultStore, Task, TaskEngine, TaskRegistry};
+use taskrs::{InMemoryEngine, RedisResultStore, Task, TaskEngine, TaskMeta, TaskRegistry};
 
 #[derive(Clone, Copy)]
 pub struct DoubleTask;
@@ -28,15 +28,23 @@ pub struct DoubleTaskInput {
     pub value: u32,
 }
 
-#[allow(clippy::unused_async_trait_impl)]
-impl Task for DoubleTask {
+pub struct DoubleTaskMeta;
+
+impl TaskMeta for DoubleTaskMeta {
     const TASK_NAME: &'static str = "example.redis.double";
     type Payload = DoubleTaskInput;
     type Output = u32;
-    type Context = ();
     type Error = std::io::Error;
+}
 
-    async fn handle(_ctx: Self::Context, data: Self::Payload) -> Result<Self::Output, Self::Error> {
+#[allow(clippy::unused_async_trait_impl)]
+impl Task for DoubleTask {
+    type Meta = DoubleTaskMeta;
+    type Context = ();
+    async fn handle(
+        _ctx: Self::Context,
+        data: <Self::Meta as TaskMeta>::Payload,
+    ) -> Result<<Self::Meta as TaskMeta>::Output, <Self::Meta as TaskMeta>::Error> {
         tracing::info!(value = data.value, "doubling");
         Ok(data.value * 2)
     }
@@ -65,7 +73,7 @@ async fn main() {
     // Queued in the channel; `listen` picks it up below, and the
     // result lands in Redis.
     let task_id = engine
-        .send::<DoubleTask>(DoubleTaskInput { value: 21 })
+        .send::<DoubleTaskMeta>(DoubleTaskInput { value: 21 })
         .await
         .unwrap();
     tracing::info!(task_id = %task_id, "sent task");

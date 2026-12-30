@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use taskrs::{
-    InMemoryEngine, InMemoryResultStore, OnErrorDecision, ResultStore, Task, TaskEngine,
+    InMemoryEngine, InMemoryResultStore, OnErrorDecision, ResultStore, Task, TaskEngine, TaskMeta,
     TaskRegistry, TaskResult,
 };
 
@@ -14,15 +14,23 @@ struct DoubleInput {
     value: u32,
 }
 
-#[allow(clippy::unused_async_trait_impl)]
-impl Task for DoubleTask {
+struct DoubleTaskMeta;
+
+impl TaskMeta for DoubleTaskMeta {
     const TASK_NAME: &'static str = "test.double";
     type Payload = DoubleInput;
     type Output = u32;
-    type Context = ();
     type Error = std::io::Error;
+}
 
-    async fn handle(_ctx: Self::Context, data: Self::Payload) -> Result<Self::Output, Self::Error> {
+#[allow(clippy::unused_async_trait_impl)]
+impl Task for DoubleTask {
+    type Meta = DoubleTaskMeta;
+    type Context = ();
+    async fn handle(
+        _ctx: Self::Context,
+        data: <Self::Meta as TaskMeta>::Payload,
+    ) -> Result<<Self::Meta as TaskMeta>::Output, <Self::Meta as TaskMeta>::Error> {
         Ok(data.value * 2)
     }
 }
@@ -30,22 +38,27 @@ impl Task for DoubleTask {
 #[derive(Clone, Copy)]
 struct FailingTask;
 
-#[allow(clippy::unused_async_trait_impl)]
-impl Task for FailingTask {
+struct FailingTaskMeta;
+
+impl TaskMeta for FailingTaskMeta {
     const TASK_NAME: &'static str = "test.failing";
     type Payload = ();
     type Output = ();
-    type Context = ();
     type Error = std::io::Error;
+}
 
-    fn on_error(_error: &Self::Error) -> OnErrorDecision {
+#[allow(clippy::unused_async_trait_impl)]
+impl Task for FailingTask {
+    type Meta = FailingTaskMeta;
+    type Context = ();
+    fn on_error(_error: &<Self::Meta as TaskMeta>::Error) -> OnErrorDecision {
         OnErrorDecision::Drop
     }
 
     async fn handle(
         _ctx: Self::Context,
-        _data: Self::Payload,
-    ) -> Result<Self::Output, Self::Error> {
+        _data: <Self::Meta as TaskMeta>::Payload,
+    ) -> Result<<Self::Meta as TaskMeta>::Output, <Self::Meta as TaskMeta>::Error> {
         Err(std::io::Error::other("boom"))
     }
 }
@@ -80,7 +93,7 @@ async fn successful_task_stores_output_by_task_id() {
     });
 
     let task_id = sender
-        .send::<DoubleTask>(DoubleInput { value: 21 })
+        .send::<DoubleTaskMeta>(DoubleInput { value: 21 })
         .await
         .unwrap();
 
@@ -107,7 +120,7 @@ async fn terminal_error_is_stored_with_decision() {
         }
     });
 
-    let task_id = sender.send::<FailingTask>(()).await.unwrap();
+    let task_id = sender.send::<FailingTaskMeta>(()).await.unwrap();
 
     match poll_result(&store, task_id).await {
         Some(TaskResult::Error {

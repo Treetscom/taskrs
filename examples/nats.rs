@@ -12,7 +12,7 @@
 //! engine wiring.
 
 use async_nats::jetstream::{self, consumer, stream};
-use taskrs::{InMemoryResultStore, NatsTaskEngine, Task, TaskEngine, TaskRegistry};
+use taskrs::{InMemoryResultStore, NatsTaskEngine, Task, TaskEngine, TaskMeta, TaskRegistry};
 
 #[derive(Clone, Copy)]
 pub struct GreetTask;
@@ -22,15 +22,23 @@ pub struct GreetTaskInput {
     pub name: String,
 }
 
-#[allow(clippy::unused_async_trait_impl)]
-impl Task for GreetTask {
+pub struct GreetTaskMeta;
+
+impl TaskMeta for GreetTaskMeta {
     const TASK_NAME: &'static str = "example.nats.greet";
     type Payload = GreetTaskInput;
     type Output = String;
-    type Context = ();
     type Error = std::io::Error;
+}
 
-    async fn handle(_ctx: Self::Context, data: Self::Payload) -> Result<Self::Output, Self::Error> {
+#[allow(clippy::unused_async_trait_impl)]
+impl Task for GreetTask {
+    type Meta = GreetTaskMeta;
+    type Context = ();
+    async fn handle(
+        _ctx: Self::Context,
+        data: <Self::Meta as TaskMeta>::Payload,
+    ) -> Result<<Self::Meta as TaskMeta>::Output, <Self::Meta as TaskMeta>::Error> {
         tracing::info!(name = %data.name, "greeting");
         Ok(format!("hello, {}", data.name))
     }
@@ -55,7 +63,7 @@ async fn main() {
     // never stored in the stream.
     let stream_config = stream::Config {
         name: "example-greet".to_owned(),
-        subjects: vec![GreetTask::TASK_NAME.to_owned()],
+        subjects: vec![GreetTaskMeta::TASK_NAME.to_owned()],
         ..Default::default()
     };
     let consumer_config = consumer::pull::Config {
@@ -74,7 +82,7 @@ async fn main() {
 
     // Queued in the stream; `listen` picks it up below.
     let task_id = engine
-        .send::<GreetTask>(GreetTaskInput {
+        .send::<GreetTaskMeta>(GreetTaskInput {
             name: "user-1".to_owned(),
         })
         .await

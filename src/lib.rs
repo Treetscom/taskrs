@@ -25,4 +25,4 @@ pub use schedule_source::ScheduleSource;
 pub use schedule_sources::{InMemoryScheduleSource, ListRedisScheduleSource, RedisScheduleSource};
 pub use scheduled_task::{ScheduledTask, Trigger};
 pub use scheduler::Scheduler;
-pub use task::{OnErrorDecision, Task};
+pub use task::{OnErrorDecision, Task, TaskMeta};

@@ -1,4 +1,4 @@
-use taskrs::{InMemoryEngine, InMemoryResultStore, Task, TaskEngine, TaskRegistry};
+use taskrs::{InMemoryEngine, InMemoryResultStore, Task, TaskEngine, TaskMeta, TaskRegistry};
 
 #[derive(Clone, Copy)]
 pub struct SimpleTask;
@@ -9,16 +9,24 @@ pub struct SimpleTaskInput {
     pub two: String,
 }
 
-#[allow(clippy::unused_async_trait_impl)]
-impl Task for SimpleTask {
+pub struct SimpleTaskMeta;
+
+impl TaskMeta for SimpleTaskMeta {
     const TASK_NAME: &'static str = "treets.intree_api.simple";
     type Payload = SimpleTaskInput;
     type Output = ();
-    type Context = ();
     type Error = std::io::Error;
+}
 
-    #[tracing::instrument(skip(data), fields(task = Self::TASK_NAME))]
-    async fn handle((): Self::Context, data: Self::Payload) -> Result<Self::Output, Self::Error> {
+#[allow(clippy::unused_async_trait_impl)]
+impl Task for SimpleTask {
+    type Meta = SimpleTaskMeta;
+    type Context = ();
+    #[tracing::instrument(skip(data), fields(task = SimpleTaskMeta::TASK_NAME))]
+    async fn handle(
+        (): Self::Context,
+        data: <Self::Meta as TaskMeta>::Payload,
+    ) -> Result<<Self::Meta as TaskMeta>::Output, <Self::Meta as TaskMeta>::Error> {
         tracing::info!(?data, "got data");
         Ok(())
     }
@@ -40,7 +48,7 @@ async fn main() {
 
     // Queued in the channel; `listen` picks it up below.
     let task_id = engine
-        .send::<SimpleTask>(SimpleTaskInput {
+        .send::<SimpleTaskMeta>(SimpleTaskInput {
             one: "one".to_string(),
             two: "two".to_string(),
         })

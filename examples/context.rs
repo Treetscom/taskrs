@@ -34,7 +34,7 @@ use std::{
 };
 
 use redis::AsyncCommands;
-use taskrs::{InMemoryEngine, InMemoryResultStore, Task, TaskEngine, TaskRegistry};
+use taskrs::{InMemoryEngine, InMemoryResultStore, Task, TaskEngine, TaskMeta, TaskRegistry};
 
 /// The only Redis operations this task needs. Keeping the trait
 /// narrow is what makes the fake in the tests a few lines.
@@ -121,16 +121,24 @@ pub struct AddMemberInput {
     pub member: String,
 }
 
-#[allow(clippy::unused_async_trait_impl)]
-impl Task for AddMemberTask {
+pub struct AddMemberTaskMeta;
+
+impl TaskMeta for AddMemberTaskMeta {
     const TASK_NAME: &'static str = "example.context.add_member";
     type Payload = AddMemberInput;
-    // All members of the set after the add, sorted for stable output.
     type Output = BTreeSet<String>;
-    type Context = Arc<dyn RedisSet>;
     type Error = RedisSetError;
+}
 
-    async fn handle(ctx: Self::Context, data: Self::Payload) -> Result<Self::Output, Self::Error> {
+#[allow(clippy::unused_async_trait_impl)]
+impl Task for AddMemberTask {
+    type Meta = AddMemberTaskMeta;
+    type Context = Arc<dyn RedisSet>;
+    // All members of the set after the add, sorted for stable output.
+    async fn handle(
+        ctx: Self::Context,
+        data: <Self::Meta as TaskMeta>::Payload,
+    ) -> Result<<Self::Meta as TaskMeta>::Output, <Self::Meta as TaskMeta>::Error> {
         ctx.sadd(&data.key, &data.member).await?;
         let members = ctx.smembers(&data.key).await?;
         tracing::info!(key = %data.key, members = ?members, "set updated");
@@ -161,7 +169,7 @@ async fn main() {
 
     // Queued in the channel; `listen` picks it up below.
     let task_id = engine
-        .send::<AddMemberTask>(AddMemberInput {
+        .send::<AddMemberTaskMeta>(AddMemberInput {
             key: "example:members".to_owned(),
             member: "member-1".to_owned(),
         })

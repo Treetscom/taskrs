@@ -1,4 +1,4 @@
-use crate::{ResultStore, Task, TaskRegistry, TaskrsResult, message::TaskrsMessage};
+use crate::{ResultStore, TaskRegistry, TaskrsResult, message::TaskrsMessage, task::TaskMeta};
 
 pub trait TaskEngine {
     fn startup(&mut self) -> impl std::future::Future<Output = TaskrsResult<()>> + Send {
@@ -14,7 +14,7 @@ pub trait TaskEngine {
     #[tracing::instrument(skip(self, payload), fields(task = T::TASK_NAME))]
     fn send<T>(&self, payload: T::Payload) -> impl Future<Output = TaskrsResult<uuid::Uuid>>
     where
-        T: Task,
+        T: TaskMeta,
     {
         let task_id = uuid::Uuid::new_v4();
         async move {

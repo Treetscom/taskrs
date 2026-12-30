@@ -68,32 +68,25 @@ impl ScheduleSource for InMemoryScheduleSource {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Task, Trigger};
+    use crate::{TaskMeta, Trigger};
 
-    struct DummyTask;
+    struct DummyTaskMeta;
 
-    #[allow(clippy::unused_async_trait_impl)]
-    impl Task for DummyTask {
+    impl TaskMeta for DummyTaskMeta {
         const TASK_NAME: &'static str = "test.dummy";
         type Payload = u32;
         type Output = ();
-        type Context = ();
         type Error = std::io::Error;
-
-        async fn handle(
-            _ctx: Self::Context,
-            _data: Self::Payload,
-        ) -> Result<Self::Output, Self::Error> {
-            Ok(())
-        }
     }
 
     #[tokio::test]
     async fn add_get_and_delete_schedule() {
         let source = InMemoryScheduleSource::new();
-        let schedule =
-            ScheduledTask::new::<DummyTask>(Trigger::Interval(chrono::Duration::seconds(60)), 7)
-                .unwrap();
+        let schedule = ScheduledTask::new::<DummyTaskMeta>(
+            Trigger::Interval(chrono::Duration::seconds(60)),
+            7,
+        )
+        .unwrap();
 
         source.add_schedule(schedule.clone()).await.unwrap();
         assert_eq!(
@@ -108,7 +101,8 @@ mod tests {
     #[tokio::test]
     async fn with_schedules_starts_prepopulated() {
         let schedule =
-            ScheduledTask::new::<DummyTask>(Trigger::Cron("0 * * * * *".to_owned()), 1).unwrap();
+            ScheduledTask::new::<DummyTaskMeta>(Trigger::Cron("0 * * * * *".to_owned()), 1)
+                .unwrap();
         let source = InMemoryScheduleSource::with_schedules(vec![schedule.clone()]);
         assert_eq!(source.get_schedules().await.unwrap(), vec![schedule]);
     }
@@ -119,9 +113,11 @@ mod tests {
         assert_eq!(source.get_schedules().await.unwrap(), Vec::new());
         source.startup().await.unwrap();
         source.shutdown().await.unwrap();
-        let schedule =
-            ScheduledTask::new::<DummyTask>(Trigger::Interval(chrono::Duration::seconds(60)), 7)
-                .unwrap();
+        let schedule = ScheduledTask::new::<DummyTaskMeta>(
+            Trigger::Interval(chrono::Duration::seconds(60)),
+            7,
+        )
+        .unwrap();
         source.pre_send(&schedule).await.unwrap();
         source.post_send(&schedule).await.unwrap();
     }
@@ -130,13 +126,13 @@ mod tests {
     async fn re_adding_same_id_replaces_instead_of_duplicating() {
         let source = InMemoryScheduleSource::new();
         let id = uuid::Uuid::new_v4();
-        let first = ScheduledTask::with_id::<DummyTask>(
+        let first = ScheduledTask::with_id::<DummyTaskMeta>(
             id,
             Trigger::Interval(chrono::Duration::seconds(60)),
             1,
         )
         .unwrap();
-        let second = ScheduledTask::with_id::<DummyTask>(
+        let second = ScheduledTask::with_id::<DummyTaskMeta>(
             id,
             Trigger::Interval(chrono::Duration::seconds(30)),
             2,
@@ -158,9 +154,11 @@ mod tests {
     async fn clones_share_the_same_schedule_list() {
         let source = InMemoryScheduleSource::new();
         let clone = source.clone();
-        let schedule =
-            ScheduledTask::new::<DummyTask>(Trigger::Interval(chrono::Duration::seconds(60)), 7)
-                .unwrap();
+        let schedule = ScheduledTask::new::<DummyTaskMeta>(
+            Trigger::Interval(chrono::Duration::seconds(60)),
+            7,
+        )
+        .unwrap();
         source.add_schedule(schedule.clone()).await.unwrap();
         assert_eq!(clone.get_schedules().await.unwrap(), vec![schedule]);
     }

@@ -292,24 +292,15 @@ pub type RedisScheduleSource = ListRedisScheduleSource;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Task, Trigger};
+    use crate::{TaskMeta, Trigger};
 
-    struct DummyTask;
+    struct DummyTaskMeta;
 
-    #[allow(clippy::unused_async_trait_impl)]
-    impl Task for DummyTask {
+    impl TaskMeta for DummyTaskMeta {
         const TASK_NAME: &'static str = "test.dummy";
         type Payload = u32;
         type Output = ();
-        type Context = ();
         type Error = std::io::Error;
-
-        async fn handle(
-            _ctx: Self::Context,
-            _data: Self::Payload,
-        ) -> Result<Self::Output, Self::Error> {
-            Ok(())
-        }
     }
 
     async fn source() -> ListRedisScheduleSource {
@@ -326,7 +317,8 @@ mod tests {
     async fn cron_schedule_round_trip() {
         let source = source().await;
         let schedule =
-            ScheduledTask::new::<DummyTask>(Trigger::Cron("0 * * * * *".to_owned()), 7).unwrap();
+            ScheduledTask::new::<DummyTaskMeta>(Trigger::Cron("0 * * * * *".to_owned()), 7)
+                .unwrap();
         source.add_schedule(schedule.clone()).await.unwrap();
         assert_eq!(
             source.get_schedules().await.unwrap(),
@@ -341,9 +333,11 @@ mod tests {
     #[ignore = "requires a running Redis (REDIS_URL)"]
     async fn interval_schedule_round_trip() {
         let source = source().await;
-        let schedule =
-            ScheduledTask::new::<DummyTask>(Trigger::Interval(chrono::Duration::seconds(60)), 7)
-                .unwrap();
+        let schedule = ScheduledTask::new::<DummyTaskMeta>(
+            Trigger::Interval(chrono::Duration::seconds(60)),
+            7,
+        )
+        .unwrap();
         source.add_schedule(schedule.clone()).await.unwrap();
         assert_eq!(
             source.get_schedules().await.unwrap(),
@@ -358,7 +352,7 @@ mod tests {
     #[ignore = "requires a running Redis (REDIS_URL)"]
     async fn future_at_schedule_hidden_until_its_minute() {
         let source = source().await;
-        let schedule = ScheduledTask::new::<DummyTask>(
+        let schedule = ScheduledTask::new::<DummyTaskMeta>(
             Trigger::At(Utc::now() + chrono::Duration::hours(1)),
             7,
         )
@@ -373,7 +367,7 @@ mod tests {
     #[ignore = "requires a running Redis (REDIS_URL)"]
     async fn past_at_schedule_returned_until_post_send() {
         let source = source().await;
-        let schedule = ScheduledTask::new::<DummyTask>(
+        let schedule = ScheduledTask::new::<DummyTaskMeta>(
             Trigger::At(Utc::now() - chrono::Duration::minutes(2)),
             7,
         )
@@ -392,7 +386,7 @@ mod tests {
     #[ignore = "requires a running Redis (REDIS_URL)"]
     async fn skip_past_schedules_hides_past_at() {
         let source = source().await.with_skip_past_schedules(true);
-        let schedule = ScheduledTask::new::<DummyTask>(
+        let schedule = ScheduledTask::new::<DummyTaskMeta>(
             Trigger::At(Utc::now() - chrono::Duration::minutes(2)),
             7,
         )
@@ -407,9 +401,11 @@ mod tests {
     #[ignore = "requires a running Redis (REDIS_URL)"]
     async fn re_adding_replaces_instead_of_duplicating() {
         let source = source().await;
-        let schedule =
-            ScheduledTask::new::<DummyTask>(Trigger::Interval(chrono::Duration::seconds(60)), 7)
-                .unwrap();
+        let schedule = ScheduledTask::new::<DummyTaskMeta>(
+            Trigger::Interval(chrono::Duration::seconds(60)),
+            7,
+        )
+        .unwrap();
         source.add_schedule(schedule.clone()).await.unwrap();
         source.add_schedule(schedule.clone()).await.unwrap();
         assert_eq!(
@@ -462,7 +458,7 @@ mod tests {
             Trigger::Cron("0 * * * * *".to_owned()),
             Trigger::Interval(chrono::Duration::seconds(60)),
         ] {
-            let schedule = ScheduledTask::new::<DummyTask>(trigger, 7).unwrap();
+            let schedule = ScheduledTask::new::<DummyTaskMeta>(trigger, 7).unwrap();
             source.add_schedule(schedule.clone()).await.unwrap();
             source.post_send(&schedule).await.unwrap();
             expected.push(schedule);
@@ -475,8 +471,8 @@ mod tests {
     async fn get_schedules_skips_invalid_missing_and_corrupt_entries() {
         let prefix = format!("taskrs:test:{}", Uuid::new_v4());
         let source = source_with_prefix(prefix.clone()).await;
-        let good =
-            ScheduledTask::new::<DummyTask>(Trigger::Cron("0 * * * * *".to_owned()), 7).unwrap();
+        let good = ScheduledTask::new::<DummyTaskMeta>(Trigger::Cron("0 * * * * *".to_owned()), 7)
+            .unwrap();
         source.add_schedule(good.clone()).await.unwrap();
 
         let mut raw = raw_connection().await;
@@ -556,14 +552,14 @@ mod tests {
     async fn re_adding_with_a_different_trigger_moves_the_index_entry() {
         let source = source().await;
         let id = uuid::Uuid::new_v4();
-        let interval = ScheduledTask::with_id::<DummyTask>(
+        let interval = ScheduledTask::with_id::<DummyTaskMeta>(
             id,
             Trigger::Interval(chrono::Duration::seconds(60)),
             1,
         )
         .unwrap();
         let cron =
-            ScheduledTask::with_id::<DummyTask>(id, Trigger::Cron("0 * * * * *".to_owned()), 2)
+            ScheduledTask::with_id::<DummyTaskMeta>(id, Trigger::Cron("0 * * * * *".to_owned()), 2)
                 .unwrap();
         source.add_schedule(interval).await.unwrap();
         source.add_schedule(cron.clone()).await.unwrap();
@@ -582,7 +578,7 @@ mod tests {
             .timestamp_opt(now.timestamp().div_euclid(60) * 60, 0)
             .single()
             .unwrap();
-        let schedule = ScheduledTask::new::<DummyTask>(Trigger::At(at), 7).unwrap();
+        let schedule = ScheduledTask::new::<DummyTaskMeta>(Trigger::At(at), 7).unwrap();
         source.add_schedule(schedule.clone()).await.unwrap();
         assert_eq!(
             source.get_schedules().await.unwrap(),
@@ -596,9 +592,11 @@ mod tests {
     #[ignore = "requires a running Redis (REDIS_URL)"]
     async fn buffer_size_zero_is_clamped_to_one() {
         let source = source().await.with_buffer_size(0);
-        let schedule =
-            ScheduledTask::new::<DummyTask>(Trigger::Interval(chrono::Duration::seconds(60)), 7)
-                .unwrap();
+        let schedule = ScheduledTask::new::<DummyTaskMeta>(
+            Trigger::Interval(chrono::Duration::seconds(60)),
+            7,
+        )
+        .unwrap();
         source.add_schedule(schedule.clone()).await.unwrap();
         assert_eq!(
             source.get_schedules().await.unwrap(),
@@ -614,7 +612,7 @@ mod tests {
         let mut schedules = Vec::new();
         for value in 0..12_u32 {
             let schedule =
-                ScheduledTask::new::<DummyTask>(Trigger::Cron("0 * * * * *".to_owned()), value)
+                ScheduledTask::new::<DummyTaskMeta>(Trigger::Cron("0 * * * * *".to_owned()), value)
                     .unwrap();
             source.add_schedule(schedule.clone()).await.unwrap();
             schedules.push(schedule);
