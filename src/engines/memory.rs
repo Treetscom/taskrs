@@ -1,4 +1,4 @@
-use crate::{TaskEngine, TaskrsError};
+use crate::{TaskEngine, TaskrsError, TaskrsResult, message::TaskrsMessage};
 
 #[derive(Debug, Clone)]
 pub struct Message {
@@ -29,17 +29,17 @@ impl InMemoryEngine {
 }
 
 impl TaskEngine for InMemoryEngine {
-    #[tracing::instrument(skip(self, payload), fields(task = T::TASK_NAME))]
-    async fn send<T>(&self, payload: &T::Payload) -> crate::error::TaskrsResult<()>
-    where
-        T: crate::Task,
-    {
+    async fn send_inner<Payload: Clone + serde::Serialize>(
+        &self,
+        msg: TaskrsMessage<Payload>,
+    ) -> TaskrsResult<()> {
         self.tx
             .send(Message {
-                task_name: T::TASK_NAME.to_string(),
-                payload: serde_json::to_string(payload)?,
+                task_name: msg.task_name.clone(),
+                payload: serde_json::to_string(&msg)?,
             })
             .map_err(|err| TaskrsError::Channel(format!("{err}")))?;
+        tracing::debug!(task = msg.task_name, "message stored");
         Ok(())
     }
 

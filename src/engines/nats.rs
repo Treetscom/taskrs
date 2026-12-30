@@ -4,7 +4,9 @@ use async_nats::jetstream::{AckKind, consumer, stream};
 use futures_util::StreamExt;
 use tracing::{Instrument, info_span};
 
-use crate::{TaskRegistry, engine::TaskEngine, nats_error::NatsError};
+use crate::{
+    TaskRegistry, TaskrsResult, engine::TaskEngine, message::TaskrsMessage, nats_error::NatsError,
+};
 
 #[derive(Clone)]
 pub struct NatsTaskEngine {
@@ -41,19 +43,15 @@ impl TaskEngine for NatsTaskEngine {
         Ok(())
     }
 
-    #[tracing::instrument(skip(self, payload), fields(task = T::TASK_NAME))]
-    async fn send<T>(&self, payload: &T::Payload) -> crate::error::TaskrsResult<()>
-    where
-        T: crate::task::Task,
-    {
+    async fn send_inner<Payload: Clone + serde::Serialize>(
+        &self,
+        msg: TaskrsMessage<Payload>,
+    ) -> TaskrsResult<()> {
         self.js
-            .publish(
-                T::TASK_NAME.to_string(),
-                serde_json::to_string(payload)?.into(),
-            )
+            .publish(msg.task_name.clone(), serde_json::to_string(&msg)?.into())
             .await
             .map_err(NatsError::from)?;
-        tracing::debug!(task = T::TASK_NAME, "message published");
+        tracing::debug!(task = msg.task_name, "message published");
         Ok(())
     }
 
