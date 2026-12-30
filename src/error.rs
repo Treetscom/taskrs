@@ -11,7 +11,8 @@ impl TaskrsError {
     /// dispatcher should `term()` them instead of `nak()`-ing forever.
     /// Everything else (handler, NATS, channel failures) is transient
     /// and eligible for redelivery.
-    pub fn is_permanent(&self) -> bool {
+    #[must_use]
+    pub const fn is_permanent(&self) -> bool {
         matches!(self, Self::Json(_) | Self::TaskNotFound(_))
     }
 }
@@ -35,7 +36,7 @@ impl From<&str> for TaskrsError {
 /// callers actually need to branch on.
 #[derive(Debug, Error)]
 pub enum TaskrsError {
-    /// Any NATS or JetStream failure.
+    /// Any NATS or `JetStream` failure.
     #[error(transparent)]
     Nats(#[from] NatsError),
 

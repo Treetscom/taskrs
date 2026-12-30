@@ -8,7 +8,7 @@ use crate::{Task, TaskrsError, TaskrsResult, message::TaskrsMessage};
 type TaskFuture = Pin<Box<dyn Future<Output = TaskrsResult<()>> + Send + 'static>>;
 
 /// Type-erased handler: deserializes the payload, then runs the user's
-/// function. It takes only raw bytes (no JetStream `Message`), so dispatch
+/// function. It takes only raw bytes (no `JetStream` `Message`), so dispatch
 /// is decoupled from NATS acking and handlers are unit-testable.
 type TaskHandler = dyn Fn(&[u8]) -> TaskFuture + Send + Sync;
 
@@ -80,7 +80,7 @@ impl<C: Clone + Send + Sync + 'static> TaskRegistry<C> {
     /// Look up the handler for `subject` and run it on `payload`.
     ///
     /// Pure dispatch: no ack/nak/term side effects. The caller owns the
-    /// JetStream message lifecycle based on the returned `Result`
+    /// `JetStream` message lifecycle based on the returned `Result`
     /// (see [`TaskrsError::is_permanent`]).
     #[tracing::instrument(
         skip(self, payload),

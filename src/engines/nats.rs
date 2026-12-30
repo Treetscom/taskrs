@@ -17,6 +17,7 @@ pub struct NatsTaskEngine {
 }
 
 impl NatsTaskEngine {
+    #[must_use]
     pub fn new(
         js: async_nats::jetstream::Context,
         stream_config: stream::Config,
@@ -83,12 +84,9 @@ impl TaskEngine for NatsTaskEngine {
                 }
             };
 
-            let permit = match Arc::clone(&semaphore).acquire_owned().await {
-                Ok(permit) => permit,
-                Err(_) => {
-                    tracing::warn!("semaphore closed, stopping listen loop");
-                    break;
-                }
+            let Ok(permit) = Arc::clone(&semaphore).acquire_owned().await else {
+                tracing::warn!("semaphore closed, stopping listen loop");
+                break;
             };
 
             let registry = Arc::clone(&registry);

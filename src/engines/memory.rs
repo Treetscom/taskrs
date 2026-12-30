@@ -22,9 +22,16 @@ impl Clone for InMemoryEngine {
 }
 
 impl InMemoryEngine {
+    #[must_use]
     pub fn new() -> Self {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         Self { tx, rx: Some(rx) }
+    }
+}
+
+impl Default for InMemoryEngine {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -33,12 +40,15 @@ impl TaskEngine for InMemoryEngine {
         &self,
         msg: TaskrsMessage<Payload>,
     ) -> TaskrsResult<()> {
-        self.tx
-            .send(Message {
-                task_name: msg.task_name.clone(),
-                payload: serde_json::to_string(&msg)?,
-            })
-            .map_err(|err| TaskrsError::Channel(format!("{err}")))?;
+        std::future::ready(
+            self.tx
+                .send(Message {
+                    task_name: msg.task_name.clone(),
+                    payload: serde_json::to_string(&msg)?,
+                })
+                .map_err(|err| TaskrsError::Channel(format!("{err}"))),
+        )
+        .await?;
         tracing::debug!(task = msg.task_name, "message stored");
         Ok(())
     }
@@ -56,7 +66,7 @@ impl TaskEngine for InMemoryEngine {
                 .execute(&msg.task_name, msg.payload.as_bytes())
                 .await
             {
-                Ok(_) => {
+                Ok(()) => {
                     tracing::debug!(task = %msg.task_name, "task executed");
                 }
                 Err(err) => {

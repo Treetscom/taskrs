@@ -20,7 +20,7 @@ pub trait TaskEngine {
         self.send_inner(TaskrsMessage {
             task_id: Uuid::new_v4(),
             task_name: T::TASK_NAME.to_string(),
-            payload: payload,
+            payload,
         })
     }
 

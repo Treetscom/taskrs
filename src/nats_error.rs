@@ -5,7 +5,7 @@ use async_nats::jetstream::{
 };
 use thiserror::Error;
 
-/// The single entry point for every NATS / JetStream failure.
+/// The single entry point for every NATS / `JetStream` failure.
 ///
 /// All the distinct `async-nats` error types are collected here
 /// instead of leaking into [`crate::TaskrsError`] as separate

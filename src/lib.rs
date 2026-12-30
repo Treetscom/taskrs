@@ -1,10 +1,10 @@
 mod engine;
 mod engines;
 mod error;
+mod message;
 mod nats_error;
 mod registry;
 mod task;
-mod message;
 
 pub use engine::TaskEngine;
 pub use engines::memory::InMemoryEngine;
