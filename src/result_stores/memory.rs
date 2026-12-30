@@ -174,7 +174,10 @@ mod tests {
         store.store(result.clone()).await.unwrap();
 
         assert_eq!(
-            store.wait_result(result.task_id(), None, None).await.unwrap(),
+            store
+                .wait_result(result.task_id(), None, None)
+                .await
+                .unwrap(),
             result
         );
     }

@@ -4,7 +4,7 @@ use std::time::Duration;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use taskrs::{
-    InMemoryEngine, InMemoryScheduleSource, ScheduleSource, Scheduler, ScheduledTask, Task,
+    InMemoryEngine, InMemoryScheduleSource, ScheduleSource, ScheduledTask, Scheduler, Task,
     TaskEngine, TaskRegistry, Trigger,
 };
 
@@ -54,10 +54,7 @@ async fn at_schedule_is_sent_once() {
     let scheduler_engine = engine.clone();
     let store = taskrs::InMemoryResultStore::new();
     tokio::spawn(async move {
-        engine
-            .listen(registry, store)
-            .await
-            .unwrap();
+        engine.listen(registry, store).await.unwrap();
     });
 
     let mut scheduler = Scheduler::new(

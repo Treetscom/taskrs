@@ -51,10 +51,7 @@ impl Task for FailingTask {
     }
 }
 
-async fn poll_result(
-    store: &InMemoryResultStore,
-    task_id: uuid::Uuid,
-) -> Option<TaskResult> {
+async fn poll_result(store: &InMemoryResultStore, task_id: uuid::Uuid) -> Option<TaskResult> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
         if let Some(result) = store.get(task_id).await.unwrap() {

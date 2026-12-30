@@ -119,7 +119,8 @@ impl TaskEngine for NatsTaskEngine {
                     // Dispatch only runs the handler; this task owns
                     // acking. Result storage is centralized in
                     // `record_result`.
-                    let ack_kind: AckKind = match registry.execute(subject, &message.payload).await {
+                    let ack_kind: AckKind = match registry.execute(subject, &message.payload).await
+                    {
                         Ok(result) => record_result(&store, result).await.into(),
                         // Unparsable envelope or unknown subject:
                         // no task_id, so nothing to store.

@@ -2,9 +2,7 @@ use std::{collections::HashMap, pin::Pin, sync::Arc};
 
 use tracing::{Instrument, info_span};
 
-use crate::{
-    Task, TaskrsError, TaskrsResult, message::TaskrsMessage, result_store::TaskResult,
-};
+use crate::{Task, TaskrsError, TaskrsResult, message::TaskrsMessage, result_store::TaskResult};
 
 /// A boxed, `Send` future produced by a task handler function.
 type TaskFuture = Pin<Box<dyn Future<Output = TaskrsResult<TaskResult>> + Send + 'static>>;

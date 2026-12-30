@@ -2,9 +2,7 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
-use crate::{
-    ScheduleSource, ScheduledTask, TaskrsResult,
-};
+use crate::{ScheduleSource, ScheduledTask, TaskrsResult};
 
 /// In-process [`ScheduleSource`] backed by a list of schedules.
 /// Supports adding and deleting schedules.
@@ -92,14 +90,15 @@ mod tests {
     #[tokio::test]
     async fn add_get_and_delete_schedule() {
         let source = InMemoryScheduleSource::new();
-        let schedule = ScheduledTask::new::<DummyTask>(
-            Trigger::Interval(chrono::Duration::seconds(60)),
-            7,
-        )
-        .unwrap();
+        let schedule =
+            ScheduledTask::new::<DummyTask>(Trigger::Interval(chrono::Duration::seconds(60)), 7)
+                .unwrap();
 
         source.add_schedule(schedule.clone()).await.unwrap();
-        assert_eq!(source.get_schedules().await.unwrap(), vec![schedule.clone()]);
+        assert_eq!(
+            source.get_schedules().await.unwrap(),
+            vec![schedule.clone()]
+        );
 
         source.delete_schedule(schedule.schedule_id).await.unwrap();
         assert_eq!(source.get_schedules().await.unwrap(), Vec::new());
