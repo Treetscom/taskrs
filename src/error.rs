@@ -43,6 +43,18 @@ pub enum TaskrsError {
 
     #[error("timed out waiting for result of task `{0}`")]
     ResultTimeout(uuid::Uuid),
+
+    #[error("invalid schedule: {0}")]
+    InvalidSchedule(String),
+
+    #[error("scheduled task cancelled")]
+    ScheduleCancelled,
+
+    #[error("schedule source does not support this operation: {0}")]
+    NotSupported(String),
+
+    #[error("send timed out after {0:?}")]
+    SendTimeout(std::time::Duration),
 }
 
 impl From<&TaskrsError> for OnErrorDecision {
