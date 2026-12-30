@@ -1,4 +1,7 @@
-use crate::{TaskEngine, TaskrsError, TaskrsResult, message::TaskrsMessage};
+use crate::{
+    ResultStore, TaskEngine, TaskrsError, TaskrsResult, message::TaskrsMessage,
+    result_store::record_result, task::OnErrorDecision,
+};
 
 #[derive(Debug, Clone)]
 pub struct Message {
@@ -53,11 +56,16 @@ impl TaskEngine for InMemoryEngine {
         Ok(())
     }
 
-    #[tracing::instrument(skip(self, registry))]
-    async fn listen<C: Clone + Send + Sync + 'static>(
+    #[tracing::instrument(skip(self, registry, store))]
+    async fn listen<C, S>(
         mut self,
         registry: crate::TaskRegistry<C>,
-    ) -> crate::error::TaskrsResult<()> {
+        store: S,
+    ) -> crate::error::TaskrsResult<()>
+    where
+        C: Clone + Send + Sync + 'static,
+        S: ResultStore + Clone + Send + Sync + 'static,
+    {
         let Some(mut rx) = self.rx.take() else {
             return Err(TaskrsError::InMemoryClonedListen);
         };
@@ -66,8 +74,10 @@ impl TaskEngine for InMemoryEngine {
                 .execute(&msg.task_name, msg.payload.as_bytes())
                 .await
             {
-                Ok(()) => {
-                    tracing::debug!(task = %msg.task_name, "task executed");
+                Ok(result) => {
+                    if record_result(&store, result).await == OnErrorDecision::Ack {
+                        tracing::debug!(task = %msg.task_name, "task executed");
+                    }
                 }
                 Err(err) => {
                     tracing::error!(

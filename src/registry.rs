@@ -2,10 +2,12 @@ use std::{collections::HashMap, pin::Pin, sync::Arc};
 
 use tracing::{Instrument, info_span};
 
-use crate::{Task, TaskrsError, TaskrsResult, message::TaskrsMessage};
+use crate::{
+    Task, TaskrsError, TaskrsResult, message::TaskrsMessage, result_store::TaskResult,
+};
 
 /// A boxed, `Send` future produced by a task handler function.
-type TaskFuture = Pin<Box<dyn Future<Output = TaskrsResult<()>> + Send + 'static>>;
+type TaskFuture = Pin<Box<dyn Future<Output = TaskrsResult<TaskResult>> + Send + 'static>>;
 
 /// Type-erased handler: deserializes the payload, then runs the user's
 /// function. It takes only raw bytes (no `JetStream` `Message`), so dispatch
@@ -61,16 +63,21 @@ impl<C: Clone + Send + Sync + 'static> TaskRegistry<C> {
                     async move {
                         let input: TaskrsMessage<T::Payload> = serde_json::from_slice(&payload)?;
                         record_span.record("task_id", tracing::field::display(input.task_id));
-                        let result = T::handle(T::Context::from(context), input.payload).await;
-                        match result {
-                            Ok(_) => {}
+                        match T::handle(T::Context::from(context), input.payload).await {
+                            Ok(output) => Ok(TaskResult::Success {
+                                task_id: input.task_id,
+                                output: serde_json::to_value(output)?,
+                            }),
                             Err(err) => {
                                 let decision = T::on_error(&err);
                                 tracing::error!(error = %err, decision = ?decision, "Got error when processing message.");
-                                return Err(TaskrsError::UserTask(decision));
+                                Ok(TaskResult::Error {
+                                    task_id: input.task_id,
+                                    message: err.to_string(),
+                                    decision,
+                                })
                             }
                         }
-                        Ok(())
                     }
                     .instrument(span),
                 )
@@ -84,7 +91,11 @@ impl<C: Clone + Send + Sync + 'static> TaskRegistry<C> {
         skip(self, payload),
         fields(subject = %subject, payload_len = payload.len())
     )]
-    pub async fn execute(&self, subject: &str, payload: &[u8]) -> TaskrsResult<()> {
+    /// Pure dispatch: no ack/nak/term side effects and no result
+    /// storage. Handler failures are returned as `TaskResult::Error`
+    /// (not `Err`); `Err` is only for unparsable envelopes and
+    /// unknown subjects, where no `task_id` is available.
+    pub async fn execute(&self, subject: &str, payload: &[u8]) -> TaskrsResult<TaskResult> {
         let Some(handler) = self.handlers.get(subject) else {
             return Err(TaskrsError::TaskNotFound(subject.to_owned()));
         };

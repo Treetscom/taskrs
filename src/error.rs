@@ -15,6 +15,14 @@ pub enum TaskrsError {
     #[error(transparent)]
     Nats(#[from] NatsError),
 
+    /// Any Redis failure (result store).
+    #[error(transparent)]
+    Redis(#[from] redis::RedisError),
+
+    /// Failed to check out a connection from the Redis pool.
+    #[error(transparent)]
+    RedisPool(#[from] bb8::RunError<redis::RedisError>),
+
     /// Failed to serialize or deserialize JSON.
     #[error(transparent)]
     Json(#[from] serde_json::Error),
@@ -33,15 +41,14 @@ pub enum TaskrsError {
     )]
     InMemoryClonedListen,
 
-    #[error("Error when executing a task: {0:?}")]
-    UserTask(OnErrorDecision),
+    #[error("timed out waiting for result of task `{0}`")]
+    ResultTimeout(uuid::Uuid),
 }
 
 impl From<&TaskrsError> for OnErrorDecision {
     fn from(value: &TaskrsError) -> Self {
         match value {
             TaskrsError::Json(_) | TaskrsError::TaskNotFound(_) => Self::Drop,
-            TaskrsError::UserTask(decision) => *decision,
             _ => Self::Retry,
         }
     }

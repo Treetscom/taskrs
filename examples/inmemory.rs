@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use taskrs::{InMemoryEngine, Task, TaskEngine, TaskRegistry};
+use taskrs::{InMemoryEngine, InMemoryResultStore, ResultStore, Task, TaskEngine, TaskRegistry};
 
 #[derive(Clone, Copy)]
 pub struct SimpleTask;
@@ -36,25 +36,33 @@ async fn main() {
 
     let mut registry = TaskRegistry::new(());
     let engine = InMemoryEngine::new();
+    let store = InMemoryResultStore::new();
     registry.register::<SimpleTask>().unwrap();
 
     let task_engine = engine.clone();
+    let task_store = store.clone();
     tokio::task::spawn(async move {
         let mut sent: usize = 0;
         loop {
             sent += 1;
             tokio::time::sleep(Duration::from_secs(1)).await;
             tracing::debug!(sent, "sending task");
-            task_engine
+            let task_id = task_engine
                 .send::<SimpleTask>(SimpleTaskInput {
                     one: "one".to_string(),
                     two: sent.to_string(),
                 })
                 .await
                 .unwrap();
+            tracing::info!(task_id = %task_id, "sent task");
+            let result = task_store
+                .wait_result_typed::<SimpleTask>(task_id, None, Some(Duration::from_secs(5)))
+                .await
+                .unwrap();
+            tracing::info!(result = ?result, "received result");
         }
     });
 
     tracing::info!("listening");
-    engine.listen(registry).await.unwrap();
+    engine.listen(registry, store).await.unwrap();
 }

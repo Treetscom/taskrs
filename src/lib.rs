@@ -4,6 +4,8 @@ mod error;
 mod message;
 mod nats_error;
 mod registry;
+mod result_store;
+mod result_stores;
 mod task;
 
 pub use engine::TaskEngine;
@@ -13,4 +15,6 @@ pub use error::{TaskrsError, TaskrsResult};
 pub use nats_error::NatsError;
 pub use message::TaskrsMessage;
 pub use registry::TaskRegistry;
+pub use result_store::{ResultStore, TaskResult};
+pub use result_stores::{InMemoryResultStore, RedisResultStore};
 pub use task::{OnErrorDecision, Task};

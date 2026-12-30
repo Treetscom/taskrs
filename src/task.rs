@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum OnErrorDecision {
     Retry,
     RetryDelay(Duration),
@@ -11,7 +11,7 @@ pub enum OnErrorDecision {
 pub trait Task {
     const TASK_NAME: &'static str;
     type Payload: serde::de::DeserializeOwned + serde::ser::Serialize + Send + 'static;
-    type Output: serde::ser::Serialize + Send + 'static;
+    type Output: serde::de::DeserializeOwned + serde::ser::Serialize + Send + 'static;
     type Context: Send + Sync + Clone + 'static;
     type Error: std::error::Error + Send + Sync + 'static;
 

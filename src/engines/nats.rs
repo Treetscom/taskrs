@@ -5,8 +5,8 @@ use futures_util::StreamExt;
 use tracing::{Instrument, info_span};
 
 use crate::{
-    TaskRegistry, TaskrsResult, engine::TaskEngine, message::TaskrsMessage, nats_error::NatsError,
-    task::OnErrorDecision,
+    ResultStore, TaskRegistry, TaskrsResult, engine::TaskEngine, message::TaskrsMessage,
+    nats_error::NatsError, result_store::record_result, task::OnErrorDecision,
 };
 
 #[derive(Clone)]
@@ -36,6 +36,17 @@ impl NatsTaskEngine {
     }
 }
 
+impl From<OnErrorDecision> for AckKind {
+    fn from(decision: OnErrorDecision) -> Self {
+        match decision {
+            OnErrorDecision::Retry => Self::Nak(None),
+            OnErrorDecision::Drop => Self::Term,
+            OnErrorDecision::Ack => Self::Ack,
+            OnErrorDecision::RetryDelay(duration) => Self::Nak(Some(duration)),
+        }
+    }
+}
+
 impl TaskEngine for NatsTaskEngine {
     #[tracing::instrument(skip(self), fields(stream = %self.stream_config.name))]
     async fn startup(&mut self) -> crate::error::TaskrsResult<()> {
@@ -59,11 +70,16 @@ impl TaskEngine for NatsTaskEngine {
         Ok(())
     }
 
-    #[tracing::instrument(skip(self, registry), fields(max_concurrent = self.max_concurrent))]
-    async fn listen<C: Clone + Send + Sync + 'static>(
+    #[tracing::instrument(skip(self, registry, store), fields(max_concurrent = self.max_concurrent))]
+    async fn listen<C, S>(
         self,
         registry: TaskRegistry<C>,
-    ) -> crate::error::TaskrsResult<()> {
+        store: S,
+    ) -> crate::error::TaskrsResult<()>
+    where
+        C: Clone + Send + Sync + 'static,
+        S: ResultStore + Clone + Send + Sync + 'static,
+    {
         let mut consumer_config = self.consumer_config.clone();
         consumer_config.filter_subjects = registry.task_names();
         let stream_name = self.stream_config.name.clone();
@@ -93,46 +109,29 @@ impl TaskEngine for NatsTaskEngine {
             };
 
             let registry = Arc::clone(&registry);
+            let store = store.clone();
             let span = info_span!("nats.message", subject = %message.subject);
             tokio::spawn(
                 async move {
                     let _permit = permit;
                     let subject: &str = &message.subject;
 
-                    // Dispatch only runs the handler; this task owns acking.
-                    // Ack solely on success — previously the handler acked and
-                    // the loop acked again, even on failure (dropping the work).
-                    match registry.execute(subject, &message.payload).await {
-                        Ok(()) => {
-                            if let Err(e) = message.ack().await {
-                                tracing::error!(
-                                    subject = %subject,
-                                    error = %e,
-                                    "failed to ack message"
-                                );
-                            } else {
-                                tracing::debug!(subject = %subject, "message acked");
-                            }
-                        }
-                        Err(e) => {
-                            let decision = OnErrorDecision::from(&e);
-                            let ack_kind = match decision {
-                                OnErrorDecision::Retry => AckKind::Nak(None),
-                                OnErrorDecision::Drop => AckKind::Term,
-                                OnErrorDecision::Ack => AckKind::Ack,
-                                OnErrorDecision::RetryDelay(duration) => {
-                                    AckKind::Nak(Some(duration))
-                                }
-                            };
-                            if let Err(term_err) = message.ack_with(ack_kind).await {
-                                tracing::error!(
-                                    subject = %subject,
-                                    error = %term_err,
-                                    ack_kind = ?ack_kind,
-                                    "failed to ack message"
-                                );
-                            }
-                        }
+                    // Dispatch only runs the handler; this task owns
+                    // acking. Result storage is centralized in
+                    // `record_result`.
+                    let ack_kind: AckKind = match registry.execute(subject, &message.payload).await {
+                        Ok(result) => record_result(&store, result).await.into(),
+                        // Unparsable envelope or unknown subject:
+                        // no task_id, so nothing to store.
+                        Err(e) => OnErrorDecision::from(&e).into(),
+                    };
+                    if let Err(term_err) = message.ack_with(ack_kind).await {
+                        tracing::error!(
+                            subject = %subject,
+                            error = %term_err,
+                            ack_kind = ?ack_kind,
+                            "failed to ack message"
+                        );
                     }
                 }
                 .instrument(span),
