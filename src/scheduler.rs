@@ -178,7 +178,7 @@ async fn send_one<E: TaskEngine + Send + Sync>(
             .await
             // A timeout is a dispatch failure like any other: fall
             // through so the `At` unmark below still runs.
-            .unwrap_or_else(|_| Err(TaskrsError::SendTimeout(timeout))),
+            .unwrap_or(Err(TaskrsError::SendTimeout(timeout))),
         None => dispatch(source, engine, task).await,
     };
     if result.is_err() && matches!(task.trigger, Trigger::At(_)) {
