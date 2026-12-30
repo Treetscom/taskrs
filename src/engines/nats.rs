@@ -6,6 +6,7 @@ use tracing::{Instrument, info_span};
 
 use crate::{
     TaskRegistry, TaskrsResult, engine::TaskEngine, message::TaskrsMessage, nats_error::NatsError,
+    task::OnErrorDecision,
 };
 
 #[derive(Clone)]
@@ -111,31 +112,22 @@ impl TaskEngine for NatsTaskEngine {
                                 tracing::debug!(subject = %subject, "message acked");
                             }
                         }
-                        Err(e) if e.is_permanent() => {
-                            tracing::warn!(
-                                subject = %subject,
-                                error = %e,
-                                "dropping poison message"
-                            );
-                            if let Err(term_err) = message.ack_with(AckKind::Term).await {
+                        Err(e) => {
+                            let decision = OnErrorDecision::from(&e);
+                            let ack_kind = match decision {
+                                OnErrorDecision::Retry => AckKind::Nak(None),
+                                OnErrorDecision::Drop => AckKind::Term,
+                                OnErrorDecision::Ack => AckKind::Ack,
+                                OnErrorDecision::RetryDelay(duration) => {
+                                    AckKind::Nak(Some(duration))
+                                }
+                            };
+                            if let Err(term_err) = message.ack_with(ack_kind).await {
                                 tracing::error!(
                                     subject = %subject,
                                     error = %term_err,
-                                    "failed to term message"
-                                );
-                            }
-                        }
-                        Err(e) => {
-                            tracing::warn!(
-                                subject = %subject,
-                                error = %e,
-                                "retrying message"
-                            );
-                            if let Err(nak_err) = message.ack_with(AckKind::Nak(None)).await {
-                                tracing::error!(
-                                    subject = %subject,
-                                    error = %nak_err,
-                                    "failed to nak message"
+                                    ack_kind = ?ack_kind,
+                                    "failed to ack message"
                                 );
                             }
                         }

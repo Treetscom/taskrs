@@ -12,4 +12,4 @@ pub use engines::nats::NatsTaskEngine;
 pub use error::{TaskrsError, TaskrsResult};
 pub use nats_error::NatsError;
 pub use registry::TaskRegistry;
-pub use task::Task;
+pub use task::{OnErrorDecision, Task};

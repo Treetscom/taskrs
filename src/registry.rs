@@ -77,11 +77,6 @@ impl<C: Clone + Send + Sync + 'static> TaskRegistry<C> {
         Ok(())
     }
 
-    /// Look up the handler for `subject` and run it on `payload`.
-    ///
-    /// Pure dispatch: no ack/nak/term side effects. The caller owns the
-    /// `JetStream` message lifecycle based on the returned `Result`
-    /// (see [`TaskrsError::is_permanent`]).
     #[tracing::instrument(
         skip(self, payload),
         fields(subject = %subject, payload_len = payload.len())

@@ -4,19 +4,6 @@ use crate::{nats_error::NatsError, task::OnErrorDecision};
 
 pub type TaskrsResult<T> = Result<T, TaskrsError>;
 
-impl TaskrsError {
-    /// Whether redelivering this message can ever succeed.
-    ///
-    /// Malformed payloads and unknown subjects are permanent: the
-    /// dispatcher should `term()` them instead of `nak()`-ing forever.
-    /// Everything else (handler, NATS, channel failures) is transient
-    /// and eligible for redelivery.
-    #[must_use]
-    pub const fn is_permanent(&self) -> bool {
-        matches!(self, Self::Json(_) | Self::TaskNotFound(_))
-    }
-}
-
 impl From<String> for TaskrsError {
     fn from(message: String) -> Self {
         Self::Other(message)
@@ -65,4 +52,14 @@ pub enum TaskrsError {
     /// (`TaskrsError::Other(..)`) or via `Err("...".into())`.
     #[error("{0}")]
     Other(String),
+}
+
+impl From<&TaskrsError> for OnErrorDecision {
+    fn from(value: &TaskrsError) -> Self {
+        match value {
+            TaskrsError::Json(_) | TaskrsError::TaskNotFound(_) => Self::Drop,
+            TaskrsError::UserTask(decision) => *decision,
+            _ => Self::Retry,
+        }
+    }
 }

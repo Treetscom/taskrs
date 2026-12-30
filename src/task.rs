@@ -1,9 +1,11 @@
+use std::time::Duration;
+
 #[derive(Debug, Clone, Copy)]
 pub enum OnErrorDecision {
     Retry,
+    RetryDelay(Duration),
     Drop,
     Ack,
-    DeadLetter,
 }
 
 pub trait Task {
