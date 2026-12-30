@@ -2,4 +2,4 @@ pub mod memory;
 pub mod redis;
 
 pub use memory::InMemoryScheduleSource;
-pub use redis::RedisScheduleSource;
+pub use redis::{ListRedisScheduleSource, RedisScheduleSource};
