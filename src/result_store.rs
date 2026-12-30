@@ -119,3 +119,168 @@ pub async fn record_result<S: ResultStore>(store: &S, result: TaskResult) -> OnE
     }
     decision
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering},
+        time::Duration,
+    };
+
+    use super::*;
+    use crate::{OnErrorDecision, Task};
+    use uuid::Uuid;
+
+    struct DoubleTask;
+
+    #[allow(clippy::unused_async_trait_impl)]
+    impl Task for DoubleTask {
+        const TASK_NAME: &'static str = "test.double";
+        type Payload = u32;
+        type Output = u32;
+        type Context = ();
+        type Error = std::io::Error;
+
+        async fn handle(
+            _ctx: Self::Context,
+            data: Self::Payload,
+        ) -> Result<Self::Output, Self::Error> {
+            Ok(data * 2)
+        }
+    }
+
+    /// Records how many results were stored; can be told to fail.
+    #[derive(Default)]
+    struct RecordingStore {
+        stored: AtomicUsize,
+        fail_store: bool,
+    }
+
+    #[allow(clippy::unused_async_trait_impl)]
+    impl ResultStore for RecordingStore {
+        async fn store(&self, _result: TaskResult) -> TaskrsResult<()> {
+            if self.fail_store {
+                return Err(TaskrsError::Channel("store down".to_owned()));
+            }
+            self.stored.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        async fn get(&self, _task_id: Uuid) -> TaskrsResult<Option<TaskResult>> {
+            Ok(None)
+        }
+    }
+
+    #[tokio::test]
+    async fn record_result_stores_success_and_acks() {
+        let store = RecordingStore::default();
+        let decision = record_result(
+            &store,
+            TaskResult::Success {
+                task_id: Uuid::new_v4(),
+                output: serde_json::json!(42),
+            },
+        )
+        .await;
+        assert_eq!(decision, OnErrorDecision::Ack);
+        assert_eq!(store.stored.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn record_result_stores_terminal_errors() {
+        for decision in [OnErrorDecision::Drop, OnErrorDecision::Ack] {
+            let store = RecordingStore::default();
+            let returned = record_result(
+                &store,
+                TaskResult::Error {
+                    task_id: Uuid::new_v4(),
+                    message: "boom".to_owned(),
+                    decision,
+                },
+            )
+            .await;
+            assert_eq!(returned, decision);
+            assert_eq!(store.stored.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn record_result_never_stores_retries() {
+        for decision in [
+            OnErrorDecision::Retry,
+            OnErrorDecision::RetryDelay(Duration::from_secs(5)),
+        ] {
+            let store = RecordingStore::default();
+            let returned = record_result(
+                &store,
+                TaskResult::Error {
+                    task_id: Uuid::new_v4(),
+                    message: "boom".to_owned(),
+                    decision,
+                },
+            )
+            .await;
+            assert_eq!(returned, decision);
+            assert_eq!(
+                store.stored.load(Ordering::SeqCst),
+                0,
+                "retries must stay unstored so wait_result spans them"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn record_result_survives_a_failing_store() {
+        let store = RecordingStore {
+            fail_store: true,
+            ..Default::default()
+        };
+        // Decision is still returned; the failure is only logged.
+        let decision = record_result(
+            &store,
+            TaskResult::Success {
+                task_id: Uuid::new_v4(),
+                output: serde_json::json!(1),
+            },
+        )
+        .await;
+        assert_eq!(decision, OnErrorDecision::Ack);
+    }
+
+    #[tokio::test]
+    async fn wait_result_typed_rejects_output_of_the_wrong_shape() {
+        use crate::result_stores::InMemoryResultStore;
+        let store = InMemoryResultStore::new();
+        let task_id = Uuid::new_v4();
+        store
+            .store(TaskResult::Success {
+                task_id,
+                output: serde_json::json!("not a number"),
+            })
+            .await
+            .unwrap();
+        let err = store
+            .wait_result_typed::<DoubleTask>(task_id, None, Some(Duration::from_secs(1)))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, TaskrsError::Json(_)), "{err}");
+    }
+
+    #[test]
+    fn task_id_and_is_success_cover_both_variants() {
+        let id = Uuid::new_v4();
+        let success = TaskResult::Success {
+            task_id: id,
+            output: serde_json::json!(1),
+        };
+        let error = TaskResult::Error {
+            task_id: id,
+            message: "x".to_owned(),
+            decision: OnErrorDecision::Drop,
+        };
+        assert_eq!(success.task_id(), id);
+        assert_eq!(error.task_id(), id);
+        assert!(success.is_success());
+        assert!(!error.is_success());
+    }
+}

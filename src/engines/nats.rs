@@ -142,3 +142,26 @@ impl TaskEngine for NatsTaskEngine {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn ack_kind_mapping() {
+        assert!(matches!(
+            AckKind::from(OnErrorDecision::Retry),
+            AckKind::Nak(None)
+        ));
+        assert!(matches!(
+            AckKind::from(OnErrorDecision::Drop),
+            AckKind::Term
+        ));
+        assert!(matches!(AckKind::from(OnErrorDecision::Ack), AckKind::Ack));
+        match AckKind::from(OnErrorDecision::RetryDelay(Duration::from_secs(7))) {
+            AckKind::Nak(Some(delay)) => assert_eq!(delay, Duration::from_secs(7)),
+            other => panic!("expected Nak with delay, got {other:?}"),
+        }
+    }
+}

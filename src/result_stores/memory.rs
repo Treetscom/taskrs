@@ -166,6 +166,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn get_returns_none_for_unknown_id() {
+        let store = InMemoryResultStore::new();
+        assert_eq!(store.get(Uuid::new_v4()).await.unwrap(), None);
+        assert_eq!(
+            InMemoryResultStore::default()
+                .get(Uuid::new_v4())
+                .await
+                .unwrap(),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn storing_twice_under_one_id_overwrites() {
+        let store = InMemoryResultStore::new();
+        let task_id = Uuid::new_v4();
+        store
+            .store(TaskResult::Success {
+                task_id,
+                output: serde_json::json!(1),
+            })
+            .await
+            .unwrap();
+        store
+            .store(TaskResult::Error {
+                task_id,
+                message: "boom".to_owned(),
+                decision: OnErrorDecision::Drop,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            store.get(task_id).await.unwrap(),
+            Some(TaskResult::Error {
+                task_id,
+                message: "boom".to_owned(),
+                decision: OnErrorDecision::Drop,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn clones_share_the_same_results() {
+        let store = InMemoryResultStore::new();
+        let clone = store.clone();
+        let result = TaskResult::Success {
+            task_id: Uuid::new_v4(),
+            output: serde_json::json!("shared"),
+        };
+        clone.store(result.clone()).await.unwrap();
+        assert_eq!(store.get(result.task_id()).await.unwrap(), Some(result));
+    }
+
+    #[tokio::test]
     async fn wait_result_with_no_timeout_returns_immediately_when_stored() {
         let store = InMemoryResultStore::new();
         let result = TaskResult::Success {

@@ -421,6 +421,192 @@ mod tests {
         assert_eq!(source.get_schedules().await.unwrap(), Vec::new());
     }
 
+    async fn raw_connection() -> redis::aio::MultiplexedConnection {
+        let url =
+            std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:6379".to_owned());
+        redis::Client::open(url)
+            .unwrap()
+            .get_multiplexed_async_connection()
+            .await
+            .unwrap()
+    }
+
+    /// The prefix `source()` chose, read back from a stored key set
+    /// through the public API: re-add with the same id is a no-op
+    /// probe, so instead derive it from the source under test by
+    /// writing through it and scanning. Simpler callers pass the
+    /// prefix explicitly via `source_with_prefix`.
+    async fn source_with_prefix(prefix: String) -> ListRedisScheduleSource {
+        let url =
+            std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:6379".to_owned());
+        ListRedisScheduleSource::new(url)
+            .await
+            .unwrap()
+            .with_prefix(prefix)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requires a running Redis (REDIS_URL)"]
+    async fn deleting_a_missing_schedule_is_a_noop() {
+        let source = source().await;
+        source.delete_schedule(Uuid::new_v4()).await.unwrap();
+        assert_eq!(source.get_schedules().await.unwrap(), Vec::new());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requires a running Redis (REDIS_URL)"]
+    async fn post_send_keeps_recurring_schedules() {
+        let source = source().await;
+        let mut expected = Vec::new();
+        for trigger in [
+            Trigger::Cron("0 * * * * *".to_owned()),
+            Trigger::Interval(chrono::Duration::seconds(60)),
+        ] {
+            let schedule = ScheduledTask::new::<DummyTask>(trigger, 7).unwrap();
+            source.add_schedule(schedule.clone()).await.unwrap();
+            source.post_send(&schedule).await.unwrap();
+            expected.push(schedule);
+            assert_eq!(source.get_schedules().await.unwrap(), expected);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requires a running Redis (REDIS_URL)"]
+    async fn get_schedules_skips_invalid_missing_and_corrupt_entries() {
+        let prefix = format!("taskrs:test:{}", Uuid::new_v4());
+        let source = source_with_prefix(prefix.clone()).await;
+        let good =
+            ScheduledTask::new::<DummyTask>(Trigger::Cron("0 * * * * *".to_owned()), 7).unwrap();
+        source.add_schedule(good.clone()).await.unwrap();
+
+        let mut raw = raw_connection().await;
+        // Index entry that is not a UUID.
+        let _: usize =
+            redis::AsyncCommands::rpush(&mut raw, format!("{prefix}:cron"), "not-a-uuid")
+                .await
+                .unwrap();
+        // Index entry for an id with no stored payload.
+        let _: usize = redis::AsyncCommands::rpush(
+            &mut raw,
+            format!("{prefix}:cron"),
+            Uuid::new_v4().to_string(),
+        )
+        .await
+        .unwrap();
+        // Stored payload that is not valid schedule JSON.
+        let corrupt_id = Uuid::new_v4();
+        let _: () =
+            redis::AsyncCommands::set(&mut raw, format!("{prefix}:data:{corrupt_id}"), "{corrupt")
+                .await
+                .unwrap();
+        let _: usize =
+            redis::AsyncCommands::rpush(&mut raw, format!("{prefix}:cron"), corrupt_id.to_string())
+                .await
+                .unwrap();
+        // Duplicate index entry for the good schedule.
+        let _: usize = redis::AsyncCommands::rpush(
+            &mut raw,
+            format!("{prefix}:cron"),
+            good.schedule_id.to_string(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(source.get_schedules().await.unwrap(), vec![good]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requires a running Redis (REDIS_URL)"]
+    async fn get_schedules_ignores_unparseable_time_keys() {
+        let prefix = format!("taskrs:test:{}", Uuid::new_v4());
+        let source = source_with_prefix(prefix.clone()).await;
+        let mut raw = raw_connection().await;
+        let _: () = redis::AsyncCommands::set(&mut raw, format!("{prefix}:time:garbage"), "x")
+            .await
+            .unwrap();
+        // Must not error or panic on the unparseable key.
+        assert_eq!(source.get_schedules().await.unwrap(), Vec::new());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requires a running Redis (REDIS_URL)"]
+    async fn deleting_a_corrupt_stored_schedule_succeeds() {
+        let prefix = format!("taskrs:test:{}", Uuid::new_v4());
+        let source = source_with_prefix(prefix.clone()).await;
+        let id = Uuid::new_v4();
+        let mut raw = raw_connection().await;
+        let _: () = redis::AsyncCommands::set(&mut raw, format!("{prefix}:data:{id}"), "{corrupt")
+            .await
+            .unwrap();
+        let _: usize =
+            redis::AsyncCommands::rpush(&mut raw, format!("{prefix}:cron"), id.to_string())
+                .await
+                .unwrap();
+
+        source.delete_schedule(id).await.unwrap();
+        let remaining: Option<String> =
+            redis::AsyncCommands::get(&mut raw, format!("{prefix}:data:{id}"))
+                .await
+                .unwrap();
+        assert_eq!(remaining, None);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requires a running Redis (REDIS_URL)"]
+    async fn re_adding_with_a_different_trigger_moves_the_index_entry() {
+        let source = source().await;
+        let id = uuid::Uuid::new_v4();
+        let interval = ScheduledTask::with_id::<DummyTask>(
+            id,
+            Trigger::Interval(chrono::Duration::seconds(60)),
+            1,
+        )
+        .unwrap();
+        let cron =
+            ScheduledTask::with_id::<DummyTask>(id, Trigger::Cron("0 * * * * *".to_owned()), 2)
+                .unwrap();
+        source.add_schedule(interval).await.unwrap();
+        source.add_schedule(cron.clone()).await.unwrap();
+        assert_eq!(source.get_schedules().await.unwrap(), vec![cron]);
+
+        source.delete_schedule(id).await.unwrap();
+        assert_eq!(source.get_schedules().await.unwrap(), Vec::new());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requires a running Redis (REDIS_URL)"]
+    async fn at_schedule_in_the_current_minute_is_returned() {
+        let source = source().await;
+        let now = Utc::now();
+        let at = Utc
+            .timestamp_opt(now.timestamp().div_euclid(60) * 60, 0)
+            .single()
+            .unwrap();
+        let schedule = ScheduledTask::new::<DummyTask>(Trigger::At(at), 7).unwrap();
+        source.add_schedule(schedule.clone()).await.unwrap();
+        assert_eq!(
+            source.get_schedules().await.unwrap(),
+            vec![schedule.clone()]
+        );
+
+        source.delete_schedule(schedule.schedule_id).await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requires a running Redis (REDIS_URL)"]
+    async fn buffer_size_zero_is_clamped_to_one() {
+        let source = source().await.with_buffer_size(0);
+        let schedule =
+            ScheduledTask::new::<DummyTask>(Trigger::Interval(chrono::Duration::seconds(60)), 7)
+                .unwrap();
+        source.add_schedule(schedule.clone()).await.unwrap();
+        assert_eq!(
+            source.get_schedules().await.unwrap(),
+            vec![schedule.clone()]
+        );
+        source.delete_schedule(schedule.schedule_id).await.unwrap();
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "requires a running Redis (REDIS_URL)"]
     async fn buffer_size_batches_payload_fetch() {

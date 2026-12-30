@@ -91,3 +91,68 @@ impl TaskEngine for InMemoryEngine {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ResultStore, TaskRegistry};
+
+    #[tokio::test]
+    async fn listen_on_a_clone_is_rejected() {
+        let engine = InMemoryEngine::new();
+        let registry = TaskRegistry::new(());
+        let store = crate::result_stores::InMemoryResultStore::new();
+        let err = engine.clone().listen(registry, store).await.unwrap_err();
+        assert!(matches!(err, TaskrsError::InMemoryClonedListen), "{err}");
+    }
+
+    #[tokio::test]
+    async fn send_inner_errors_once_the_receiver_is_gone() {
+        let mut engine = InMemoryEngine::new();
+        engine.rx = None; // Simulate listen having taken the receiver.
+        let err = engine
+            .send_inner(crate::message::TaskrsMessage {
+                task_id: uuid::Uuid::new_v4(),
+                task_name: "test.x".to_owned(),
+                payload: serde_json::json!({}),
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(err, TaskrsError::Channel(_)), "{err}");
+    }
+
+    #[tokio::test]
+    async fn default_engine_is_usable() {
+        let engine = InMemoryEngine::default();
+        let sender = engine.clone();
+        let store = crate::result_stores::InMemoryResultStore::new();
+        let listen_store = store.clone();
+        let listen =
+            tokio::spawn(async move { engine.listen(TaskRegistry::new(()), listen_store).await });
+
+        let task_id = uuid::Uuid::new_v4();
+        sender
+            .send_inner(crate::message::TaskrsMessage {
+                task_id,
+                task_name: "test.unregistered".to_owned(),
+                payload: serde_json::json!({}),
+            })
+            .await
+            .unwrap();
+        // Unregistered subject: logged, nothing stored, loop continues.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(store.get(task_id).await.unwrap(), None);
+
+        // `listen` holds its own sender, so it only ends when the
+        // task running it is aborted.
+        drop(sender);
+        listen.abort();
+    }
+
+    #[tokio::test]
+    async fn default_startup_and_shutdown_are_noops() {
+        let mut engine = InMemoryEngine::new();
+        TaskEngine::startup(&mut engine).await.unwrap();
+        TaskEngine::shutdown(&mut engine).await.unwrap();
+    }
+}

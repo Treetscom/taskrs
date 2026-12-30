@@ -135,4 +135,78 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, TaskrsError::ResultTimeout(_)));
     }
+
+    #[test]
+    fn new_rejects_an_unparseable_url_without_connecting() {
+        // Client::open parses eagerly; no server is needed to fail here.
+        let result = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(RedisResultStore::new("not a redis url"));
+        let Err(err) = result else {
+            panic!("unparseable URL must fail");
+        };
+        assert!(matches!(err, TaskrsError::Redis(_)), "{err}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requires a running Redis (REDIS_URL)"]
+    async fn redis_result_store_without_ttl_and_with_custom_prefix() {
+        let url =
+            std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:6379".to_owned());
+        let prefix = format!("taskrs:test:{}", Uuid::new_v4());
+        let store = RedisResultStore::new(url.clone())
+            .await
+            .unwrap()
+            .with_key_prefix(format!("{prefix}:result:"));
+        let task_id = Uuid::new_v4();
+
+        assert_eq!(store.get(task_id).await.unwrap(), None);
+
+        let result = TaskResult::Success {
+            task_id,
+            output: serde_json::json!("persisted"),
+        };
+        store.store(result.clone()).await.unwrap();
+        assert_eq!(store.get(task_id).await.unwrap(), Some(result));
+
+        // The custom prefix is observable through a raw client.
+        let mut raw = redis::Client::open(url)
+            .unwrap()
+            .get_multiplexed_async_connection()
+            .await
+            .unwrap();
+        let stored: Option<String> =
+            redis::AsyncCommands::get(&mut raw, format!("{prefix}:result:{task_id}"))
+                .await
+                .unwrap();
+        assert!(stored.is_some(), "expected result under the custom prefix");
+        // No TTL was set, so the entry has no expiry.
+        let ttl: i64 = redis::AsyncCommands::pttl(&mut raw, format!("{prefix}:result:{task_id}"))
+            .await
+            .unwrap();
+        assert_eq!(ttl, -1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requires a running Redis (REDIS_URL)"]
+    async fn redis_result_store_get_rejects_corrupt_json() {
+        let url =
+            std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:6379".to_owned());
+        let store = RedisResultStore::new(url.clone()).await.unwrap();
+        let task_id = Uuid::new_v4();
+        let mut raw = redis::Client::open(url)
+            .unwrap()
+            .get_multiplexed_async_connection()
+            .await
+            .unwrap();
+        let _: () =
+            redis::AsyncCommands::set(&mut raw, format!("taskrs:result:{task_id}"), "{corrupt")
+                .await
+                .unwrap();
+
+        let err = store.get(task_id).await.unwrap_err();
+        assert!(matches!(err, TaskrsError::Json(_)), "{err}");
+    }
 }

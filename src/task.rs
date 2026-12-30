@@ -28,3 +28,60 @@ pub trait Task {
         data: Self::Payload,
     ) -> impl std::future::Future<Output = Result<Self::Output, Self::Error>> + std::marker::Send;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    struct DefaultDecisionTask;
+
+    #[allow(clippy::unused_async_trait_impl)]
+    impl Task for DefaultDecisionTask {
+        const TASK_NAME: &'static str = "test.default_decision";
+        type Payload = ();
+        type Output = ();
+        type Context = ();
+        type Error = std::io::Error;
+
+        async fn handle(
+            _ctx: Self::Context,
+            _data: Self::Payload,
+        ) -> Result<Self::Output, Self::Error> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn default_on_error_is_retry() {
+        assert_eq!(
+            DefaultDecisionTask::on_error(&std::io::Error::other("boom")),
+            OnErrorDecision::Retry
+        );
+    }
+
+    #[test]
+    fn decision_is_copy_eq_and_serializes() {
+        let decisions = [
+            OnErrorDecision::Retry,
+            OnErrorDecision::RetryDelay(Duration::from_secs(5)),
+            OnErrorDecision::Drop,
+            OnErrorDecision::Ack,
+        ];
+        for decision in decisions {
+            let copied = decision; // Copy
+            assert_eq!(copied, decision);
+            let json = serde_json::to_string(&decision).unwrap();
+            assert_eq!(
+                serde_json::from_str::<OnErrorDecision>(&json).unwrap(),
+                decision
+            );
+            assert_ne!(format!("{decision:?}"), "");
+        }
+        assert_ne!(OnErrorDecision::Retry, OnErrorDecision::Drop);
+        assert_ne!(
+            OnErrorDecision::RetryDelay(Duration::from_secs(1)),
+            OnErrorDecision::RetryDelay(Duration::from_secs(2))
+        );
+    }
+}
