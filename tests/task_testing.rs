@@ -2,8 +2,8 @@
 //!
 //! 1. Call `Task::handle` directly with a hand-built context.
 //!    Fastest; use it when the handler logic is the thing under test.
-//! 2. Dispatch through `TaskRegistry::execute` with a serialized
-//!    envelope. Verifies registration, deserialization and the
+//! 2. Dispatch through `TaskRegistry::execute` with an envelope.
+//!    Verifies registration, payload conversion and the
 //!    `From<AppContext>` conversion.
 //! 3. End-to-end through `InMemoryEngine` + `InMemoryResultStore`.
 //!    Verifies `send` / `listen` / result storage.
@@ -187,13 +187,12 @@ impl Task for AddMemberTask {
     }
 }
 
-fn envelope<T: TaskMeta>(payload: T::Payload) -> Vec<u8> {
-    serde_json::to_vec(&TaskrsMessage {
+fn envelope<T: TaskMeta>(payload: T::Payload) -> TaskrsMessage<serde_json::Value> {
+    TaskrsMessage {
         task_id: uuid::Uuid::new_v4(),
         task_name: T::TASK_NAME.to_owned(),
-        payload,
-    })
-    .unwrap()
+        payload: serde_json::to_value(payload).unwrap(),
+    }
 }
 
 // --- 1. Direct handle -------------------------------------------------
@@ -246,13 +245,10 @@ async fn registry_dispatch_converts_app_context_and_deserializes() {
     registry.register::<AddMemberTask>().unwrap();
 
     let result = registry
-        .execute(
-            AddMemberTaskMeta::TASK_NAME,
-            &envelope::<AddMemberTaskMeta>(AddMemberInput {
-                key: "members".to_owned(),
-                member: "alice".to_owned(),
-            }),
-        )
+        .execute(envelope::<AddMemberTaskMeta>(AddMemberInput {
+            key: "members".to_owned(),
+            member: "alice".to_owned(),
+        }))
         .await
         .unwrap();
 
@@ -270,7 +266,13 @@ async fn registry_rejects_unknown_subject_and_double_registration() {
     registry.register::<DoubleTask>().unwrap();
 
     assert!(matches!(
-        registry.execute("test.missing", b"{}").await,
+        registry
+            .execute(TaskrsMessage {
+                task_id: uuid::Uuid::new_v4(),
+                task_name: "test.missing".to_owned(),
+                payload: serde_json::json!({}),
+            })
+            .await,
         Err(TaskrsError::TaskNotFound(_))
     ));
     assert!(matches!(

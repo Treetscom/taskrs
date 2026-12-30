@@ -11,6 +11,8 @@ mod schedule_source;
 mod schedule_sources;
 mod scheduled_task;
 mod scheduler;
+mod serializer;
+mod serializers;
 mod task;
 
 pub use engine::TaskEngine;
@@ -32,4 +34,6 @@ pub use schedule_sources::InMemoryScheduleSource;
 pub use schedule_sources::{ListRedisScheduleSource, RedisScheduleSource};
 pub use scheduled_task::{ScheduledTask, Trigger};
 pub use scheduler::Scheduler;
+pub use serializer::TaskrsSerializer;
+pub use serializers::{JsonSerializer, TaskiqSerializer};
 pub use task::{OnErrorDecision, Task, TaskMeta};

@@ -5,19 +5,43 @@ use futures_util::StreamExt;
 use tracing::{Instrument, info_span};
 
 use crate::{
-    ResultStore, TaskRegistry, TaskrsResult, engine::TaskEngine, message::TaskrsMessage,
-    nats_error::NatsError, result_store::record_result, task::OnErrorDecision,
+    JsonSerializer, ResultStore, TaskRegistry, TaskrsResult, engine::TaskEngine,
+    message::TaskrsMessage, nats_error::NatsError, result_store::record_result,
+    serializer::TaskrsSerializer, task::OnErrorDecision,
 };
 
 #[derive(Clone)]
-pub struct NatsTaskEngine {
+pub struct NatsTaskEngine<S: TaskrsSerializer = JsonSerializer> {
+    serializer: S,
     js: async_nats::jetstream::Context,
     stream_config: stream::Config,
     consumer_config: consumer::pull::Config,
     max_concurrent: usize,
 }
 
-impl NatsTaskEngine {
+impl<S: TaskrsSerializer> NatsTaskEngine<S> {
+    /// Create an engine with an explicit wire format.
+    /// `max_concurrent` bounds in-flight handlers; defaults to 128
+    /// when `None`.
+    #[must_use]
+    pub fn new_with_serializer(
+        js: async_nats::jetstream::Context,
+        stream_config: stream::Config,
+        consumer_config: consumer::pull::Config,
+        max_concurrent: Option<usize>,
+        serializer: S,
+    ) -> Self {
+        Self {
+            serializer,
+            js,
+            stream_config,
+            consumer_config,
+            max_concurrent: max_concurrent.unwrap_or(128),
+        }
+    }
+}
+
+impl NatsTaskEngine<JsonSerializer> {
     /// Create an engine. `max_concurrent` bounds in-flight handlers;
     /// defaults to 128 when `None`.
     #[must_use]
@@ -27,12 +51,13 @@ impl NatsTaskEngine {
         consumer_config: consumer::pull::Config,
         max_concurrent: Option<usize>,
     ) -> Self {
-        Self {
+        Self::new_with_serializer(
             js,
             stream_config,
             consumer_config,
-            max_concurrent: max_concurrent.unwrap_or(128),
-        }
+            max_concurrent,
+            JsonSerializer,
+        )
     }
 }
 
@@ -47,7 +72,8 @@ impl From<OnErrorDecision> for AckKind {
     }
 }
 
-impl TaskEngine for NatsTaskEngine {
+impl<S: TaskrsSerializer + Clone + 'static> TaskEngine for NatsTaskEngine<S> {
+    type Serializer = S;
     #[tracing::instrument(skip(self), fields(stream = %self.stream_config.name))]
     async fn startup(&mut self) -> crate::error::TaskrsResult<()> {
         self.js
@@ -62,8 +88,9 @@ impl TaskEngine for NatsTaskEngine {
         &self,
         msg: TaskrsMessage<Payload>,
     ) -> TaskrsResult<()> {
+        let bytes = self.serializer.serialize(&msg)?;
         self.js
-            .publish(msg.task_name.clone(), serde_json::to_string(&msg)?.into())
+            .publish(msg.task_name.clone(), bytes.into())
             .await
             .map_err(NatsError::from)?;
         tracing::debug!(task = msg.task_name, "message published");
@@ -71,14 +98,14 @@ impl TaskEngine for NatsTaskEngine {
     }
 
     #[tracing::instrument(skip(self, registry, store), fields(max_concurrent = self.max_concurrent))]
-    async fn listen<C, S>(
+    async fn listen<C, Store>(
         self,
         registry: TaskRegistry<C>,
-        store: S,
+        store: Store,
     ) -> crate::error::TaskrsResult<()>
     where
         C: Clone + Send + Sync + 'static,
-        S: ResultStore + Clone + Send + Sync + 'static,
+        Store: ResultStore + Clone + Send + Sync + 'static,
     {
         let mut consumer_config = self.consumer_config.clone();
         consumer_config.filter_subjects = registry.task_names();
@@ -92,6 +119,7 @@ impl TaskEngine for NatsTaskEngine {
         tracing::info!(stream = %stream_name, "listening for messages");
         let semaphore = Arc::new(tokio::sync::Semaphore::new(self.max_concurrent));
         let registry = Arc::new(registry);
+        let serializer = Arc::new(self.serializer.clone());
 
         while let Some(message) = messages.next().await {
             // A stream error must not take the whole worker down.
@@ -109,6 +137,7 @@ impl TaskEngine for NatsTaskEngine {
             };
 
             let registry = Arc::clone(&registry);
+            let serializer = Arc::clone(&serializer);
             let store = store.clone();
             let span = info_span!("nats.message", subject = %message.subject);
             tokio::spawn(
@@ -119,11 +148,15 @@ impl TaskEngine for NatsTaskEngine {
                     // Dispatch only runs the handler; this task owns
                     // acking. Result storage is centralized in
                     // `record_result`.
-                    let ack_kind: AckKind = match registry.execute(subject, &message.payload).await
-                    {
-                        Ok(result) => record_result(&store, result).await.into(),
-                        // Unparsable envelope or unknown subject:
-                        // no task_id, so nothing to store.
+                    let ack_kind: AckKind = match serializer.deserialize(&message.payload) {
+                        Ok(msg) => match registry.execute(msg).await {
+                            Ok(result) => record_result(&store, result).await.into(),
+                            // Payload of the wrong type or unknown
+                            // task: nothing to store.
+                            Err(e) => OnErrorDecision::from(&e).into(),
+                        },
+                        // Unparsable envelope: no task_id, so
+                        // nothing to store.
                         Err(e) => OnErrorDecision::from(&e).into(),
                     };
                     if let Err(term_err) = message.ack_with(ack_kind).await {

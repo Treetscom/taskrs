@@ -288,7 +288,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::{ScheduleSource, TaskEngine, Trigger, message::TaskrsMessage};
+    use crate::{JsonSerializer, ScheduleSource, TaskEngine, Trigger, message::TaskrsMessage};
 
     type Events = Arc<Mutex<Vec<String>>>;
 
@@ -463,6 +463,8 @@ mod tests {
     }
 
     impl TaskEngine for FakeEngine {
+        type Serializer = JsonSerializer;
+
         fn startup(&mut self) -> impl std::future::Future<Output = TaskrsResult<()>> + Send {
             let events = self.events.clone();
             async move {

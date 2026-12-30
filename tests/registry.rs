@@ -123,13 +123,12 @@ fn init_tracing() {
     });
 }
 
-fn envelope<T: TaskMeta>(payload: T::Payload) -> Vec<u8> {
-    serde_json::to_vec(&TaskrsMessage {
+fn envelope<T: TaskMeta>(payload: T::Payload) -> TaskrsMessage<serde_json::Value> {
+    TaskrsMessage {
         task_id: uuid::Uuid::new_v4(),
         task_name: T::TASK_NAME.to_owned(),
-        payload,
-    })
-    .unwrap()
+        payload: serde_json::to_value(payload).unwrap(),
+    }
 }
 
 #[test]
@@ -147,39 +146,24 @@ fn task_names_are_sorted_and_empty_when_nothing_registered() {
 }
 
 #[tokio::test]
-async fn execute_rejects_malformed_envelopes_as_json_errors() {
-    init_tracing();
-    let mut registry = TaskRegistry::new(());
-    registry.register::<DoubleTask>().unwrap();
-
-    for payload in [b"not json".as_slice(), b"{}".as_slice()] {
-        let err = registry
-            .execute(DoubleTaskMeta::TASK_NAME, payload)
-            .await
-            .unwrap_err();
-        assert!(matches!(err, TaskrsError::Json(_)), "{err}");
-    }
-}
-
-#[tokio::test]
 async fn execute_rejects_payload_of_the_wrong_type() {
     init_tracing();
     let mut registry = TaskRegistry::new(());
     registry.register::<DoubleTask>().unwrap();
 
-    let message = TaskrsMessage {
-        task_id: uuid::Uuid::new_v4(),
-        task_name: DoubleTaskMeta::TASK_NAME.to_owned(),
-        payload: serde_json::json!({ "value": "not a number" }),
-    };
-    let err = registry
-        .execute(
-            DoubleTaskMeta::TASK_NAME,
-            &serde_json::to_vec(&message).unwrap(),
-        )
-        .await
-        .unwrap_err();
-    assert!(matches!(err, TaskrsError::Json(_)), "{err}");
+    for payload in [
+        serde_json::json!("not an object"),
+        serde_json::json!({}),
+        serde_json::json!({ "value": "not a number" }),
+    ] {
+        let message = TaskrsMessage {
+            task_id: uuid::Uuid::new_v4(),
+            task_name: DoubleTaskMeta::TASK_NAME.to_owned(),
+            payload,
+        };
+        let err = registry.execute(message).await.unwrap_err();
+        assert!(matches!(err, TaskrsError::Json(_)), "{err}");
+    }
 }
 
 #[tokio::test]
@@ -189,10 +173,7 @@ async fn handler_error_is_a_result_not_an_err_with_the_on_error_decision() {
     registry.register::<RetryDelayTask>().unwrap();
 
     let result = registry
-        .execute(
-            RetryDelayTaskMeta::TASK_NAME,
-            &envelope::<RetryDelayTaskMeta>(()),
-        )
+        .execute(envelope::<RetryDelayTaskMeta>(()))
         .await
         .unwrap();
     let TaskResult::Error {
@@ -219,10 +200,7 @@ async fn failed_duplicate_registration_keeps_the_original_handler() {
     ));
 
     let result = registry
-        .execute(
-            DoubleTaskMeta::TASK_NAME,
-            &envelope::<DoubleTaskMeta>(DoubleInput { value: 3 }),
-        )
+        .execute(envelope::<DoubleTaskMeta>(DoubleInput { value: 3 }))
         .await
         .unwrap();
     assert_eq!(

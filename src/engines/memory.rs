@@ -1,44 +1,59 @@
 use crate::{
-    ResultStore, TaskEngine, TaskrsError, TaskrsResult, message::TaskrsMessage,
-    result_store::record_result, task::OnErrorDecision,
+    JsonSerializer, ResultStore, TaskEngine, TaskrsError, TaskrsResult, message::TaskrsMessage,
+    result_store::record_result, serializer::TaskrsSerializer, task::OnErrorDecision,
 };
 
 #[derive(Debug, Clone)]
 pub struct Message {
     task_name: String,
-    payload: String,
+    payload: Vec<u8>,
 }
 
 #[derive(Debug)]
-pub struct InMemoryEngine {
+pub struct InMemoryEngine<S: TaskrsSerializer = JsonSerializer> {
+    serializer: S,
     tx: tokio::sync::mpsc::UnboundedSender<Message>,
     rx: Option<tokio::sync::mpsc::UnboundedReceiver<Message>>,
 }
 
-impl Clone for InMemoryEngine {
+impl<S: TaskrsSerializer + Clone> Clone for InMemoryEngine<S> {
     fn clone(&self) -> Self {
         Self {
+            serializer: self.serializer.clone(),
             tx: self.tx.clone(),
             rx: None,
         }
     }
 }
 
-impl InMemoryEngine {
+impl<S: TaskrsSerializer> InMemoryEngine<S> {
     #[must_use]
-    pub fn new() -> Self {
+    pub fn new_with_serializer(serializer: S) -> Self {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        Self { tx, rx: Some(rx) }
+        Self {
+            serializer,
+            tx,
+            rx: Some(rx),
+        }
     }
 }
 
-impl Default for InMemoryEngine {
+impl InMemoryEngine<JsonSerializer> {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::new_with_serializer(JsonSerializer)
+    }
+}
+
+impl Default for InMemoryEngine<JsonSerializer> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl TaskEngine for InMemoryEngine {
+impl<S: TaskrsSerializer + Clone> TaskEngine for InMemoryEngine<S> {
+    type Serializer = S;
+
     async fn send_inner<Payload: serde::Serialize>(
         &self,
         msg: TaskrsMessage<Payload>,
@@ -47,7 +62,7 @@ impl TaskEngine for InMemoryEngine {
             self.tx
                 .send(Message {
                     task_name: msg.task_name.clone(),
-                    payload: serde_json::to_string(&msg)?,
+                    payload: self.serializer.serialize(&msg)?,
                 })
                 .map_err(|err| TaskrsError::Channel(format!("{err}"))),
         )
@@ -57,31 +72,39 @@ impl TaskEngine for InMemoryEngine {
     }
 
     #[tracing::instrument(skip(self, registry, store))]
-    async fn listen<C, S>(
+    async fn listen<C, Store>(
         mut self,
         registry: crate::TaskRegistry<C>,
-        store: S,
+        store: Store,
     ) -> crate::error::TaskrsResult<()>
     where
         C: Clone + Send + Sync + 'static,
-        S: ResultStore + Clone + Send + Sync + 'static,
+        Store: ResultStore + Clone + Send + Sync + 'static,
     {
         let Some(mut rx) = self.rx.take() else {
             return Err(TaskrsError::InMemoryClonedListen);
         };
-        while let Some(msg) = rx.recv().await {
-            match registry
-                .execute(&msg.task_name, msg.payload.as_bytes())
-                .await
-            {
+        while let Some(raw) = rx.recv().await {
+            let msg = match self.serializer.deserialize(&raw.payload) {
+                Ok(msg) => msg,
+                Err(err) => {
+                    tracing::error!(
+                        task = %raw.task_name,
+                        error = %err,
+                        "failed to deserialize message"
+                    );
+                    continue;
+                }
+            };
+            match registry.execute(msg).await {
                 Ok(result) => {
                     if record_result(&store, result).await == OnErrorDecision::Ack {
-                        tracing::debug!(task = %msg.task_name, "task executed");
+                        tracing::debug!(task = %raw.task_name, "task executed");
                     }
                 }
                 Err(err) => {
                     tracing::error!(
-                        task = %msg.task_name,
+                        task = %raw.task_name,
                         error = %err,
                         "task execution failed"
                     );

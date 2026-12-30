@@ -1,6 +1,13 @@
-use crate::{ResultStore, TaskRegistry, TaskrsResult, message::TaskrsMessage, task::TaskMeta};
+use crate::{
+    ResultStore, TaskRegistry, TaskrsResult, message::TaskrsMessage, serializer::TaskrsSerializer,
+    task::TaskMeta,
+};
 
 pub trait TaskEngine {
+    /// Wire format this engine sends and receives with. Concrete
+    /// engines are generic over it (defaulting to JSON); the
+    /// registry is not involved in serialization at all.
+    type Serializer: TaskrsSerializer;
     fn startup(&mut self) -> impl std::future::Future<Output = TaskrsResult<()>> + Send {
         async { Ok(()) }
     }
@@ -30,13 +37,16 @@ pub trait TaskEngine {
 
     /// Transport hook used by [`TaskEngine::send`]. Prefer `send`, which
     /// generates the task id; calling this directly bypasses it.
+    /// Implementations serialize `msg` with [`Self::Serializer`].
     fn send_inner<Payload: serde::Serialize>(
         &self,
         msg: TaskrsMessage<Payload>,
     ) -> impl Future<Output = TaskrsResult<()>>;
 
-    /// Full listening/execute loop. Completed tasks (successes and
-    /// terminal errors) are stored in `store` under their `task_id`.
+    /// Full listening/execute loop. Incoming bytes are decoded with
+    /// [`Self::Serializer`] into `TaskrsMessage<serde_json::Value>`
+    /// before dispatch. Completed tasks (successes and terminal
+    /// errors) are stored in `store` under their `task_id`.
     fn listen<C, S>(
         self,
         registry: TaskRegistry<C>,
