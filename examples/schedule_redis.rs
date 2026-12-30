@@ -1,0 +1,121 @@
+//! Scheduling example with schedules stored in Redis.
+//!
+//! Same as `examples/schedule.rs`, but the schedule source is
+//! [`ListRedisScheduleSource`] instead of `InMemoryScheduleSource`:
+//! schedules survive restarts and are shared between processes,
+//! while the transport stays in-memory.
+//!
+//! ```sh
+//! docker compose up -d redis
+//! cargo run --example schedule_redis
+//! ```
+//!
+//! `REDIS_URL` defaults to `redis://127.0.0.1:6379`. Each run uses
+//! a fresh key prefix, so runs never see each other's schedules.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::Utc;
+use taskrs::{
+    InMemoryEngine, InMemoryResultStore, ListRedisScheduleSource, ScheduleSource, ScheduledTask,
+    Scheduler, Task, TaskEngine, TaskRegistry, Trigger,
+};
+
+#[derive(Clone, Copy)]
+pub struct PingTask;
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct PingInput {
+    pub message: String,
+}
+
+#[allow(clippy::unused_async_trait_impl)]
+impl Task for PingTask {
+    const TASK_NAME: &'static str = "example.schedule.ping";
+    type Payload = PingInput;
+    type Output = ();
+    type Context = ();
+    type Error = std::io::Error;
+
+    async fn handle(_ctx: Self::Context, data: Self::Payload) -> Result<Self::Output, Self::Error> {
+        tracing::info!(message = %data.message, "ping");
+        Ok(())
+    }
+}
+
+#[tokio::main]
+async fn main() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .init();
+
+    let url = std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:6379".to_owned());
+    let source = ListRedisScheduleSource::new(url)
+        .await
+        .unwrap()
+        .with_prefix(format!("taskrs:example:{}", uuid::Uuid::new_v4()));
+
+    source
+        .add_schedule(
+            ScheduledTask::new::<PingTask>(
+                // Six-field cron: sec min hour dom month dow.
+                Trigger::Cron("* * * * * *".to_owned()),
+                PingInput {
+                    message: "cron".to_owned(),
+                },
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    source
+        .add_schedule(
+            ScheduledTask::new::<PingTask>(
+                Trigger::Interval(chrono::Duration::seconds(2)),
+                PingInput {
+                    message: "interval".to_owned(),
+                },
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    source
+        .add_schedule(
+            ScheduledTask::new::<PingTask>(
+                Trigger::At(Utc::now() + chrono::Duration::seconds(3)),
+                PingInput {
+                    message: "once".to_owned(),
+                },
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    let mut registry = TaskRegistry::new(());
+    registry.register::<PingTask>().unwrap();
+    let engine = InMemoryEngine::new();
+    let store = InMemoryResultStore::new();
+
+    // Worker: handles tasks the scheduler sends.
+    let scheduler_engine = engine.clone();
+    tokio::task::spawn(async move {
+        engine.listen(registry, store).await.unwrap();
+    });
+
+    let mut scheduler = Scheduler::new(
+        scheduler_engine,
+        vec![Arc::new(source) as Arc<dyn ScheduleSource>],
+    );
+    scheduler.startup().await.unwrap();
+    // Refresh every minute (default), check readiness every 200ms.
+    scheduler
+        .run(None, Some(Duration::from_millis(200)), false, None)
+        .await
+        .unwrap();
+}
