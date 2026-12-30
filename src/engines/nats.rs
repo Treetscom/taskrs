@@ -11,13 +11,15 @@ use crate::{
 
 #[derive(Clone)]
 pub struct NatsTaskEngine {
-    pub js: async_nats::jetstream::Context,
+    js: async_nats::jetstream::Context,
     stream_config: stream::Config,
     consumer_config: consumer::pull::Config,
     max_concurrent: usize,
 }
 
 impl NatsTaskEngine {
+    /// Create an engine. `max_concurrent` bounds in-flight handlers;
+    /// defaults to 128 when `None`.
     #[must_use]
     pub fn new(
         js: async_nats::jetstream::Context,
@@ -45,7 +47,7 @@ impl TaskEngine for NatsTaskEngine {
         Ok(())
     }
 
-    async fn send_inner<Payload: Clone + serde::Serialize>(
+    async fn send_inner<Payload: serde::Serialize>(
         &self,
         msg: TaskrsMessage<Payload>,
     ) -> TaskrsResult<()> {

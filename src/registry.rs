@@ -27,7 +27,9 @@ impl<C: Clone + Send + Sync + 'static> TaskRegistry<C> {
     }
 
     pub fn task_names(&self) -> Vec<String> {
-        self.handlers.keys().cloned().collect()
+        let mut names = self.handlers.keys().cloned().collect::<Vec<_>>();
+        names.sort_unstable();
+        names
     }
 
     #[tracing::instrument(skip(self), fields(task = T::TASK_NAME))]
@@ -35,8 +37,9 @@ impl<C: Clone + Send + Sync + 'static> TaskRegistry<C> {
     where
         T: Task,
         T::Context: From<C>,
-        T::Payload: Send,
     {
+        // Context is captured at registration; `T::Context::from` runs
+        // per dispatch and should be cheap (field extraction / Arc clone).
         let context = self.context.clone();
         if self.handlers.contains_key(T::TASK_NAME) {
             tracing::warn!(task = T::TASK_NAME, "task already registered");

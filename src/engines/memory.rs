@@ -36,7 +36,7 @@ impl Default for InMemoryEngine {
 }
 
 impl TaskEngine for InMemoryEngine {
-    async fn send_inner<Payload: Clone + serde::Serialize>(
+    async fn send_inner<Payload: serde::Serialize>(
         &self,
         msg: TaskrsMessage<Payload>,
     ) -> TaskrsResult<()> {

@@ -4,18 +4,6 @@ use crate::{nats_error::NatsError, task::OnErrorDecision};
 
 pub type TaskrsResult<T> = Result<T, TaskrsError>;
 
-impl From<String> for TaskrsError {
-    fn from(message: String) -> Self {
-        Self::Other(message)
-    }
-}
-
-impl From<&str> for TaskrsError {
-    fn from(message: &str) -> Self {
-        Self::Other(message.to_owned())
-    }
-}
-
 /// The only error type returned by `taskrs`.
 ///
 /// NATS/JetStream failures are collapsed into the single [`Nats`]
@@ -47,11 +35,6 @@ pub enum TaskrsError {
 
     #[error("Error when executing a task: {0:?}")]
     UserTask(OnErrorDecision),
-
-    /// Any other, handler-defined failure. Construct it directly
-    /// (`TaskrsError::Other(..)`) or via `Err("...".into())`.
-    #[error("{0}")]
-    Other(String),
 }
 
 impl From<&TaskrsError> for OnErrorDecision {

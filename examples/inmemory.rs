@@ -46,7 +46,7 @@ async fn main() {
             tokio::time::sleep(Duration::from_secs(1)).await;
             tracing::debug!(sent, "sending task");
             task_engine
-                .send::<SimpleTask>(&SimpleTaskInput {
+                .send::<SimpleTask>(SimpleTaskInput {
                     one: "one".to_string(),
                     two: sent.to_string(),
                 })

@@ -14,9 +14,6 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 pub enum NatsError {
     #[error(transparent)]
-    Connect(#[from] async_nats::ConnectError),
-
-    #[error(transparent)]
     CreateStream(#[from] CreateStreamError),
 
     #[error(transparent)]

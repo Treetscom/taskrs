@@ -11,9 +11,10 @@ pub trait TaskEngine {
         async { Ok(()) }
     }
 
-    /// Use engine to send a task.
+    /// Use engine to send a task. Builds the shared envelope
+    /// (generating the task id) and hands it to [`TaskEngine::send_inner`].
     #[tracing::instrument(skip(self, payload), fields(task = T::TASK_NAME))]
-    fn send<T>(&self, payload: &T::Payload) -> impl Future<Output = TaskrsResult<()>>
+    fn send<T>(&self, payload: T::Payload) -> impl Future<Output = TaskrsResult<()>>
     where
         T: Task,
     {
@@ -24,7 +25,9 @@ pub trait TaskEngine {
         })
     }
 
-    fn send_inner<Payload: Clone + serde::Serialize>(
+    /// Transport hook used by [`TaskEngine::send`]. Prefer `send`, which
+    /// generates the task id; calling this directly bypasses it.
+    fn send_inner<Payload: serde::Serialize>(
         &self,
         msg: TaskrsMessage<Payload>,
     ) -> impl Future<Output = TaskrsResult<()>>;
