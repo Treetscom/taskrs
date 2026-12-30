@@ -1,25 +1,30 @@
 use thiserror::Error;
 
-use crate::{nats_error::NatsError, task::OnErrorDecision};
+#[cfg(feature = "nats")]
+use crate::nats_error::NatsError;
+use crate::task::OnErrorDecision;
 
 pub type TaskrsResult<T> = Result<T, TaskrsError>;
 
 /// The only error type returned by `taskrs`.
 ///
-/// NATS/JetStream failures are collapsed into the single [`Nats`]
-/// variant (see [`NatsError`]); the remaining variants are the ones
-/// callers actually need to branch on.
+/// Backend failures (NATS/JetStream with the `nats` feature, Redis
+/// with the `redis` feature) are collapsed into single variants; the
+/// remaining variants are the ones callers actually need to branch on.
 #[derive(Debug, Error)]
 pub enum TaskrsError {
     /// Any NATS or `JetStream` failure.
+    #[cfg(feature = "nats")]
     #[error(transparent)]
     Nats(#[from] NatsError),
 
-    /// Any Redis failure (result store).
+    /// Any Redis failure (result store / schedule source).
+    #[cfg(feature = "redis")]
     #[error(transparent)]
     Redis(#[from] redis::RedisError),
 
     /// Failed to check out a connection from the Redis pool.
+    #[cfg(feature = "redis")]
     #[error(transparent)]
     RedisPool(#[from] bb8::RunError<redis::RedisError>),
 
@@ -75,6 +80,7 @@ mod tests {
         serde_json::from_str::<serde_json::Value>("{not json").unwrap_err()
     }
 
+    #[cfg(feature = "redis")]
     fn redis_error() -> redis::RedisError {
         redis::RedisError::from((redis::ErrorKind::Io, "redis boom"))
     }
@@ -129,16 +135,23 @@ mod tests {
                 .to_string()
                 .contains("key must be a string")
         );
-        let err = TaskrsError::from(redis_error());
-        assert!(err.to_string().contains("redis boom"), "{err}");
-        assert!(matches!(err, TaskrsError::Redis(_)));
-        let err = TaskrsError::from(NatsError::Other(Box::new(std::io::Error::other(
-            "nats boom",
-        ))));
-        assert!(err.to_string().contains("nats boom"), "{err}");
-        assert!(matches!(err, TaskrsError::Nats(_)));
+        #[cfg(feature = "redis")]
+        {
+            let err = TaskrsError::from(redis_error());
+            assert!(err.to_string().contains("redis boom"), "{err}");
+            assert!(matches!(err, TaskrsError::Redis(_)));
+        }
+        #[cfg(feature = "nats")]
+        {
+            let err = TaskrsError::from(NatsError::Other(Box::new(std::io::Error::other(
+                "nats boom",
+            ))));
+            assert!(err.to_string().contains("nats boom"), "{err}");
+            assert!(matches!(err, TaskrsError::Nats(_)));
+        }
     }
 
+    #[cfg(feature = "nats")]
     #[test]
     fn nats_error_from_create_stream() {
         use async_nats::jetstream::context::CreateStreamErrorKind;
@@ -166,10 +179,9 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(any(feature = "nats", feature = "redis")), allow(unused_mut))]
     fn on_error_decision_retries_everything_else() {
-        let cases: Vec<TaskrsError> = vec![
-            TaskrsError::from(redis_error()),
-            TaskrsError::from(NatsError::Other(Box::new(std::io::Error::other("x")))),
+        let mut cases: Vec<TaskrsError> = vec![
             TaskrsError::TaskAlreadyRegistered("t.x".to_owned()),
             TaskrsError::Channel("closed".to_owned()),
             TaskrsError::InMemoryClonedListen,
@@ -179,6 +191,12 @@ mod tests {
             TaskrsError::NotSupported("nope".to_owned()),
             TaskrsError::SendTimeout(Duration::from_secs(1)),
         ];
+        #[cfg(feature = "redis")]
+        cases.push(TaskrsError::from(redis_error()));
+        #[cfg(feature = "nats")]
+        cases.push(TaskrsError::from(NatsError::Other(Box::new(
+            std::io::Error::other("x"),
+        ))));
         for err in cases {
             assert_eq!(
                 OnErrorDecision::from(&err),

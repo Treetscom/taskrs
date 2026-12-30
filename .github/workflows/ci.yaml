@@ -55,6 +55,12 @@ jobs:
         with:
           tool: cargo-llvm-cov,nextest
 
+      - name: Check feature combinations
+        run: |
+          cargo check --locked --no-default-features --all-targets
+          cargo check --locked --no-default-features --features nats --all-targets
+          cargo check --locked --no-default-features --features redis --all-targets
+
       # --run-ignored all exercises the Redis-backed tests, which are
       # #[ignore]d locally and need the redis service above.
       - name: Test
