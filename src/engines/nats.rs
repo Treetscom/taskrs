@@ -148,9 +148,7 @@ impl<S: TaskrsSerializer + Clone + 'static> TaskEngine for NatsTaskEngine<S> {
                     // Dispatch only runs the handler; this task owns
                     // acking. Result storage is centralized in
                     // `record_result`.
-                    let ack_kind: AckKind = match serializer
-                        .deserialize::<TaskrsMessage<serde_json::Value>>(&message.payload)
-                    {
+                    let ack_kind: AckKind = match serializer.deserialize(&message.payload) {
                         Ok(msg) => match registry.execute(msg).await {
                             Ok(result) => record_result(&store, result).await.into(),
                             // Payload of the wrong type or unknown

@@ -1,4 +1,4 @@
-use crate::TaskrsResult;
+use crate::{TaskrsResult, message::TaskrsMessage};
 
 /// Wire format used by a [`crate::TaskEngine`] to send and receive
 /// [`crate::TaskrsMessage`]s.
@@ -12,13 +12,17 @@ use crate::TaskrsResult;
 /// postcard, ...) are encoded into an opaque `String` by the task
 /// itself before sending.
 ///
-/// The methods are generic over the value, so the trait is not
+/// `serialize` is generic over the payload type, so the trait is not
 /// object-safe: engines are generic over a concrete `S` instead of
 /// holding a `dyn TaskrsSerializer`.
 pub trait TaskrsSerializer: Send + Sync {
-    /// Serialize `value` into wire bytes.
-    fn serialize<T: serde::Serialize>(&self, value: &T) -> TaskrsResult<Vec<u8>>;
+    /// Serialize a typed envelope into wire bytes.
+    fn serialize<Payload: serde::Serialize>(
+        &self,
+        msg: &TaskrsMessage<Payload>,
+    ) -> TaskrsResult<Vec<u8>>;
 
-    /// Deserialize wire bytes back into `T`.
-    fn deserialize<T: serde::de::DeserializeOwned>(&self, bytes: &[u8]) -> TaskrsResult<T>;
+    /// Deserialize wire bytes into an envelope with a
+    /// `serde_json::Value` payload.
+    fn deserialize(&self, bytes: &[u8]) -> TaskrsResult<TaskrsMessage<serde_json::Value>>;
 }

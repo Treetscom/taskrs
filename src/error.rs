@@ -37,6 +37,10 @@ pub enum TaskrsError {
     #[error(transparent)]
     Serialization(Box<dyn std::error::Error + Send + Sync>),
 
+    /// Failed to parse a UUID, e.g. a task id in a wire message.
+    #[error(transparent)]
+    Uuid(#[from] uuid::Error),
+
     #[error("task `{0}` not found")]
     TaskNotFound(String),
 
@@ -70,9 +74,10 @@ pub enum TaskrsError {
 impl From<&TaskrsError> for OnErrorDecision {
     fn from(value: &TaskrsError) -> Self {
         match value {
-            TaskrsError::Json(_) | TaskrsError::Serialization(_) | TaskrsError::TaskNotFound(_) => {
-                Self::Drop
-            }
+            TaskrsError::Json(_)
+            | TaskrsError::Serialization(_)
+            | TaskrsError::Uuid(_)
+            | TaskrsError::TaskNotFound(_) => Self::Drop,
             _ => Self::Retry,
         }
     }
@@ -175,6 +180,12 @@ mod tests {
 
     #[test]
     fn on_error_decision_drops_unparsable_and_unknown() {
+        assert_eq!(
+            OnErrorDecision::from(&TaskrsError::from(
+                uuid::Uuid::parse_str("not-a-uuid").unwrap_err()
+            )),
+            OnErrorDecision::Drop
+        );
         assert_eq!(
             OnErrorDecision::from(&TaskrsError::Serialization(Box::new(
                 std::io::Error::other("bad wire bytes")

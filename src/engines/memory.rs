@@ -85,18 +85,17 @@ impl<S: TaskrsSerializer + Clone> TaskEngine for InMemoryEngine<S> {
             return Err(TaskrsError::InMemoryClonedListen);
         };
         while let Some(raw) = rx.recv().await {
-            let msg: TaskrsMessage<serde_json::Value> =
-                match self.serializer.deserialize(&raw.payload) {
-                    Ok(msg) => msg,
-                    Err(err) => {
-                        tracing::error!(
-                            task = %raw.task_name,
-                            error = %err,
-                            "failed to deserialize message"
-                        );
-                        continue;
-                    }
-                };
+            let msg = match self.serializer.deserialize(&raw.payload) {
+                Ok(msg) => msg,
+                Err(err) => {
+                    tracing::error!(
+                        task = %raw.task_name,
+                        error = %err,
+                        "failed to deserialize message"
+                    );
+                    continue;
+                }
+            };
             match registry.execute(msg).await {
                 Ok(result) => {
                     if record_result(&store, result).await == OnErrorDecision::Ack {

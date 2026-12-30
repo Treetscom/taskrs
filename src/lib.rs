@@ -35,5 +35,5 @@ pub use schedule_sources::{ListRedisScheduleSource, RedisScheduleSource};
 pub use scheduled_task::{ScheduledTask, Trigger};
 pub use scheduler::Scheduler;
 pub use serializer::TaskrsSerializer;
-pub use serializers::JsonSerializer;
+pub use serializers::{JsonSerializer, TaskiqSerializer};
 pub use task::{OnErrorDecision, Task, TaskMeta};
