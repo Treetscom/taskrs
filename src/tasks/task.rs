@@ -1,4 +1,4 @@
-use crate::error::AppResult;
+use crate::error::TaskrsResult;
 
 pub trait Task {
     const TASK_NAME: &'static str;
@@ -9,5 +9,5 @@ pub trait Task {
     fn handle(
         context: Self::Context,
         data: Self::Payload,
-    ) -> impl std::future::Future<Output = AppResult<Self::Output>> + std::marker::Send;
+    ) -> impl std::future::Future<Output = TaskrsResult<Self::Output>> + std::marker::Send;
 }

@@ -3,12 +3,12 @@ use std::{collections::HashMap, pin::Pin, sync::Arc};
 use tracing::{Instrument, info_span};
 
 use crate::{
-    error::{AppError, AppResult},
+    error::{TaskrsError, TaskrsResult},
     tasks::task::Task,
 };
 
 /// A boxed, `Send` future produced by a task handler function.
-type TaskFuture = Pin<Box<dyn Future<Output = AppResult<()>> + Send + 'static>>;
+type TaskFuture = Pin<Box<dyn Future<Output = TaskrsResult<()>> + Send + 'static>>;
 
 /// Type-erased handler: deserializes the payload, then runs the user's
 /// function. It takes only raw bytes (no JetStream `Message`), so dispatch
@@ -34,7 +34,7 @@ impl<C: Clone + Send + Sync + 'static> TaskRegistry<C> {
     }
 
     #[tracing::instrument(skip(self), fields(task = T::TASK_NAME))]
-    pub fn register<T>(&mut self) -> AppResult<()>
+    pub fn register<T>(&mut self) -> TaskrsResult<()>
     where
         T: Task,
         T::Context: From<C>,
@@ -42,7 +42,7 @@ impl<C: Clone + Send + Sync + 'static> TaskRegistry<C> {
         let context = self.context.clone();
         if self.handlers.contains_key(T::TASK_NAME) {
             tracing::warn!(task = T::TASK_NAME, "task already registered");
-            return Err(AppError::TaskAlreadyRegistered(T::TASK_NAME.to_string()));
+            return Err(TaskrsError::TaskAlreadyRegistered(T::TASK_NAME.to_string()));
         }
         self.handlers.insert(
             T::TASK_NAME.to_string(),
@@ -72,14 +72,14 @@ impl<C: Clone + Send + Sync + 'static> TaskRegistry<C> {
     ///
     /// Pure dispatch: no ack/nak/term side effects. The caller owns the
     /// JetStream message lifecycle based on the returned `Result`
-    /// (see [`AppError::is_permanent`]).
+    /// (see [`TaskrsError::is_permanent`]).
     #[tracing::instrument(
         skip(self, payload),
         fields(subject = %subject, payload_len = payload.len())
     )]
-    pub async fn execute(&self, subject: &str, payload: &[u8]) -> AppResult<()> {
+    pub async fn execute(&self, subject: &str, payload: &[u8]) -> TaskrsResult<()> {
         let Some(handler) = self.handlers.get(subject) else {
-            return Err(AppError::TaskNotFound(subject.to_owned()));
+            return Err(TaskrsError::TaskNotFound(subject.to_owned()));
         };
         handler(payload).await
     }

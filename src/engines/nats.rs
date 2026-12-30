@@ -4,7 +4,10 @@ use async_nats::jetstream::{AckKind, consumer, stream};
 use futures_util::StreamExt;
 use tracing::{Instrument, info_span};
 
-use crate::tasks::{TaskEngine, TaskRegistry};
+use crate::{
+    nats_error::NatsError,
+    tasks::{TaskEngine, TaskRegistry},
+};
 
 #[derive(Clone)]
 pub struct NatsTaskEngine {
@@ -32,16 +35,17 @@ impl NatsTaskEngine {
 
 impl TaskEngine for NatsTaskEngine {
     #[tracing::instrument(skip(self), fields(stream = %self.stream_config.name))]
-    async fn startup(&mut self) -> crate::error::AppResult<()> {
+    async fn startup(&mut self) -> crate::error::TaskrsResult<()> {
         self.js
             .create_or_update_stream(self.stream_config.clone())
-            .await?;
+            .await
+            .map_err(NatsError::from)?;
         tracing::info!(stream = %self.stream_config.name, "jetstream stream ready");
         Ok(())
     }
 
     #[tracing::instrument(skip(self, payload), fields(task = T::TASK_NAME))]
-    async fn send<T>(&self, payload: &T::Payload) -> crate::error::AppResult<()>
+    async fn send<T>(&self, payload: &T::Payload) -> crate::error::TaskrsResult<()>
     where
         T: crate::tasks::Task,
     {
@@ -50,7 +54,8 @@ impl TaskEngine for NatsTaskEngine {
                 T::TASK_NAME.to_string(),
                 serde_json::to_string(payload)?.into(),
             )
-            .await?;
+            .await
+            .map_err(NatsError::from)?;
         tracing::debug!(task = T::TASK_NAME, "message published");
         Ok(())
     }
@@ -59,15 +64,16 @@ impl TaskEngine for NatsTaskEngine {
     async fn listen<C: Clone + Send + Sync + 'static>(
         self,
         registry: TaskRegistry<C>,
-    ) -> crate::error::AppResult<()> {
+    ) -> crate::error::TaskrsResult<()> {
         let mut consumer_config = self.consumer_config.clone();
         consumer_config.filter_subjects = registry.task_names();
         let stream_name = self.stream_config.name.clone();
         let consumer = self
             .js
             .create_consumer_on_stream(consumer_config, self.stream_config.name)
-            .await?;
-        let mut messages = consumer.messages().await?;
+            .await
+            .map_err(NatsError::from)?;
+        let mut messages = consumer.messages().await.map_err(NatsError::from)?;
         tracing::info!(stream = %stream_name, "listening for messages");
         let semaphore = Arc::new(tokio::sync::Semaphore::new(self.max_concurrent));
         let registry = Arc::new(registry);

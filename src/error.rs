@@ -1,51 +1,46 @@
 use thiserror::Error;
 
-pub type AppResult<T> = Result<T, AppError>;
+use crate::nats_error::NatsError;
 
-impl AppError {
+pub type TaskrsResult<T> = Result<T, TaskrsError>;
+
+impl TaskrsError {
     /// Whether redelivering this message can ever succeed.
     ///
     /// Malformed payloads and unknown subjects are permanent: the
     /// dispatcher should `term()` them instead of `nak()`-ing forever.
-    /// Everything else (handler/Redis/NATS failures) is transient and
-    /// eligible for redelivery.
+    /// Everything else (handler, NATS, channel failures) is transient
+    /// and eligible for redelivery.
     pub fn is_permanent(&self) -> bool {
         matches!(self, Self::Json(_) | Self::TaskNotFound(_))
     }
 }
 
-/// Errors that can occur in the application.
+impl From<String> for TaskrsError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+impl From<&str> for TaskrsError {
+    fn from(message: &str) -> Self {
+        Self::Other(message.to_owned())
+    }
+}
+
+/// The only error type returned by `taskrs`.
+///
+/// NATS/JetStream failures are collapsed into the single [`Nats`]
+/// variant (see [`NatsError`]); the remaining variants are the ones
+/// callers actually need to branch on.
 #[derive(Debug, Error)]
-pub enum AppError {
-    #[error("Cannot send to the channel: {0}")]
-    TokioChannelError(String),
-
-    /// Failed to connect to NATS.
-    #[error("nats error: {0}")]
-    NatsConnection(#[from] async_nats::ConnectError),
-
-    /// Failed to publish a message to NATS.
-    #[error("nats publish error: {0}")]
-    NatsPublish(#[from] async_nats::PublishError),
-
-    /// Failed to create or update a JetStream stream.
-    #[error("jetstream create stream error: {0}")]
-    JetStreamCreateStream(#[from] async_nats::jetstream::context::CreateStreamError),
-
-    /// Failed to create a JetStream consumer on a stream.
-    #[error("jetstream consumer error: {0}")]
-    JetStreamConsumer(#[from] async_nats::jetstream::stream::ConsumerError),
-
-    /// Failed to open a JetStream message stream for a consumer.
-    #[error("jetstream message stream error: {0}")]
-    JetStreamMessageStream(#[from] async_nats::jetstream::consumer::StreamError),
-
-    /// Failed to receive a message from a JetStream message stream.
-    #[error("jetstream messages error: {0}")]
-    JetStreamMessages(#[from] async_nats::jetstream::consumer::pull::MessagesError),
+pub enum TaskrsError {
+    /// Any NATS or JetStream failure.
+    #[error(transparent)]
+    Nats(#[from] NatsError),
 
     /// Failed to serialize or deserialize JSON.
-    #[error("serde json error: {0}")]
+    #[error(transparent)]
     Json(#[from] serde_json::Error),
 
     #[error("task `{0}` not found")]
@@ -54,62 +49,103 @@ pub enum AppError {
     #[error("task `{0}` already registered")]
     TaskAlreadyRegistered(String),
 
-    #[error("Cannot publish message to JetStream: {0}")]
-    NatsPublishError(
-        #[from] async_nats::error::Error<async_nats::jetstream::context::PublishErrorKind>,
-    ),
-
-    #[error("Engine hasn't been started. Call startup first.")]
-    NatsEngineNotStarted,
+    #[error("channel closed: {0}")]
+    Channel(String),
 
     #[error(
         "listen method invoked on a cloned instance. Listen should only be called from the first instance only"
     )]
     InMemoryClonedListen,
 
-    #[error("generic error: {0}")]
-    GenericError(#[from] Box<dyn std::error::Error + Send + Sync + 'static>),
+    /// Any other, handler-defined failure. Construct it directly
+    /// (`TaskrsError::Other(..)`) or via `Err("...".into())`.
+    #[error("{0}")]
+    Other(String),
 }
 
 #[cfg(test)]
 mod tests {
-    use super::AppError;
-    use async_nats::jetstream::{
-        consumer::{StreamError, pull::MessagesError},
-        context::CreateStreamError,
-        stream::ConsumerError,
-    };
+    use super::{NatsError, TaskrsError};
+    use std::error::Error as _;
 
     #[test]
-    fn jetstream_errors_convert_into_app_error() {
-        let err = AppError::from(CreateStreamError::new(
-            async_nats::jetstream::context::CreateStreamErrorKind::NotFound,
-        ));
-        assert!(matches!(err, AppError::JetStreamCreateStream(_)));
-        assert!(
-            err.to_string()
-                .starts_with("jetstream create stream error:")
+    fn all_nats_errors_collapse_into_single_entry() {
+        use async_nats::jetstream::{
+            consumer::{StreamError, pull::MessagesError},
+            context::{CreateStreamError, PublishError},
+            stream::ConsumerError,
+        };
+
+        let errors: Vec<TaskrsError> = vec![
+            NatsError::from(CreateStreamError::new(
+                async_nats::jetstream::context::CreateStreamErrorKind::NotFound,
+            ))
+            .into(),
+            NatsError::from(ConsumerError::new(
+                async_nats::jetstream::stream::ConsumerErrorKind::InvalidName,
+            ))
+            .into(),
+            NatsError::from(StreamError::new(
+                async_nats::jetstream::consumer::StreamErrorKind::TimedOut,
+            ))
+            .into(),
+            NatsError::from(MessagesError::new(
+                async_nats::jetstream::consumer::pull::MessagesErrorKind::MissingHeartbeat,
+            ))
+            .into(),
+            NatsError::from(PublishError::from(
+                async_nats::jetstream::context::PublishErrorKind::StreamNotFound,
+            ))
+            .into(),
+        ];
+
+        for err in &errors {
+            assert!(matches!(err, TaskrsError::Nats(_)), "got {err:?}");
+        }
+        assert_eq!(errors[0].to_string(), "stream not found");
+        assert_eq!(errors[1].to_string(), "invalid consumer name");
+    }
+
+    #[test]
+    fn nats_error_preserves_source() {
+        let err = NatsError::from(
+            async_nats::jetstream::context::CreateStreamError::with_source(
+                async_nats::jetstream::context::CreateStreamErrorKind::NotFound,
+                std::io::Error::other("boom"),
+            ),
         );
+        assert!(matches!(err, NatsError::CreateStream(_)));
+        assert_eq!(err.to_string(), "stream not found: boom");
+        assert!(err.source().is_some());
+    }
 
-        let err = AppError::from(ConsumerError::new(
-            async_nats::jetstream::stream::ConsumerErrorKind::InvalidName,
-        ));
-        assert!(matches!(err, AppError::JetStreamConsumer(_)));
-        assert!(err.to_string().starts_with("jetstream consumer error:"));
+    #[test]
+    fn permanence_only_for_bad_payload_and_unknown_task() {
+        let json: TaskrsError = serde_json::from_str::<serde_json::Value>("{")
+            .unwrap_err()
+            .into();
+        assert!(matches!(json, TaskrsError::Json(_)));
+        assert!(json.is_permanent());
 
-        let err = AppError::from(StreamError::new(
-            async_nats::jetstream::consumer::StreamErrorKind::TimedOut,
-        ));
-        assert!(matches!(err, AppError::JetStreamMessageStream(_)));
+        assert!(TaskrsError::TaskNotFound("nope".into()).is_permanent());
+        assert!(!TaskrsError::Other("handler failed".into()).is_permanent());
+        assert!(!TaskrsError::Channel("closed".into()).is_permanent());
         assert!(
-            err.to_string()
-                .starts_with("jetstream message stream error:")
+            !TaskrsError::Nats(NatsError::from(
+                async_nats::jetstream::context::CreateStreamError::new(
+                    async_nats::jetstream::context::CreateStreamErrorKind::NotFound,
+                )
+            ))
+            .is_permanent()
         );
+    }
 
-        let err = AppError::from(MessagesError::new(
-            async_nats::jetstream::consumer::pull::MessagesErrorKind::MissingHeartbeat,
+    #[test]
+    fn string_errors_become_other() {
+        assert!(matches!(TaskrsError::from("boom"), TaskrsError::Other(_)));
+        assert!(matches!(
+            TaskrsError::from(String::from("boom")),
+            TaskrsError::Other(_)
         ));
-        assert!(matches!(err, AppError::JetStreamMessages(_)));
-        assert!(err.to_string().starts_with("jetstream messages error:"));
     }
 }

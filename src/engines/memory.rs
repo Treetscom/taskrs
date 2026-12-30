@@ -1,4 +1,4 @@
-use crate::{AppError, TaskEngine};
+use crate::{TaskEngine, TaskrsError};
 
 #[derive(Debug, Clone)]
 pub struct Message {
@@ -30,7 +30,7 @@ impl InMemoryEngine {
 
 impl TaskEngine for InMemoryEngine {
     #[tracing::instrument(skip(self, payload), fields(task = T::TASK_NAME))]
-    async fn send<T>(&self, payload: &T::Payload) -> crate::error::AppResult<()>
+    async fn send<T>(&self, payload: &T::Payload) -> crate::error::TaskrsResult<()>
     where
         T: crate::Task,
     {
@@ -39,7 +39,7 @@ impl TaskEngine for InMemoryEngine {
                 task_name: T::TASK_NAME.to_string(),
                 payload: serde_json::to_string(payload)?,
             })
-            .map_err(|err| AppError::TokioChannelError(format!("{err}")))?;
+            .map_err(|err| TaskrsError::Channel(format!("{err}")))?;
         Ok(())
     }
 
@@ -47,9 +47,9 @@ impl TaskEngine for InMemoryEngine {
     async fn listen<C: Clone + Send + Sync + 'static>(
         mut self,
         registry: crate::TaskRegistry<C>,
-    ) -> crate::error::AppResult<()> {
+    ) -> crate::error::TaskrsResult<()> {
         let Some(mut rx) = self.rx.take() else {
-            return Err(AppError::InMemoryClonedListen);
+            return Err(TaskrsError::InMemoryClonedListen);
         };
         while let Some(msg) = rx.recv().await {
             match registry
