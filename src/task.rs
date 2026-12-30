@@ -8,14 +8,18 @@ pub enum OnErrorDecision {
     Ack,
 }
 
-pub trait Task {
+pub trait TaskMeta {
     const TASK_NAME: &'static str;
     type Payload: serde::de::DeserializeOwned + serde::ser::Serialize + Send + 'static;
     type Output: serde::de::DeserializeOwned + serde::ser::Serialize + Send + 'static;
-    type Context: Send + Sync + Clone + 'static;
     type Error: std::error::Error + Send + Sync + 'static;
+}
 
-    fn on_error(_error: &Self::Error) -> OnErrorDecision {
+pub trait Task {
+    type Meta: TaskMeta + 'static;
+    type Context: Send + Sync + Clone + 'static;
+
+    fn on_error(_error: &<Self::Meta as TaskMeta>::Error) -> OnErrorDecision {
         OnErrorDecision::Retry
     }
 
@@ -25,8 +29,10 @@ pub trait Task {
     // `async fn handle(...)` — it desugars to exactly this shape.
     fn handle(
         context: Self::Context,
-        data: Self::Payload,
-    ) -> impl std::future::Future<Output = Result<Self::Output, Self::Error>> + std::marker::Send;
+        data: <Self::Meta as TaskMeta>::Payload,
+    ) -> impl std::future::Future<
+        Output = Result<<Self::Meta as TaskMeta>::Output, <Self::Meta as TaskMeta>::Error>,
+    > + std::marker::Send;
 }
 
 #[cfg(test)]
@@ -36,18 +42,23 @@ mod tests {
 
     struct DefaultDecisionTask;
 
-    #[allow(clippy::unused_async_trait_impl)]
-    impl Task for DefaultDecisionTask {
+    struct DefaultDecisionTaskMeta;
+
+    impl TaskMeta for DefaultDecisionTaskMeta {
         const TASK_NAME: &'static str = "test.default_decision";
         type Payload = ();
         type Output = ();
-        type Context = ();
         type Error = std::io::Error;
+    }
 
+    #[allow(clippy::unused_async_trait_impl)]
+    impl Task for DefaultDecisionTask {
+        type Meta = DefaultDecisionTaskMeta;
+        type Context = ();
         async fn handle(
             _ctx: Self::Context,
-            _data: Self::Payload,
-        ) -> Result<Self::Output, Self::Error> {
+            _data: <Self::Meta as TaskMeta>::Payload,
+        ) -> Result<<Self::Meta as TaskMeta>::Output, <Self::Meta as TaskMeta>::Error> {
             Ok(())
         }
     }

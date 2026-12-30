@@ -5,7 +5,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use taskrs::{
     InMemoryEngine, InMemoryScheduleSource, ScheduleSource, ScheduledTask, Scheduler, Task,
-    TaskEngine, TaskRegistry, Trigger,
+    TaskEngine, TaskMeta, TaskRegistry, Trigger,
 };
 
 #[derive(Clone, Copy)]
@@ -16,15 +16,23 @@ struct RecordInput {
     value: u32,
 }
 
-#[allow(clippy::unused_async_trait_impl)]
-impl Task for RecordTask {
+struct RecordTaskMeta;
+
+impl TaskMeta for RecordTaskMeta {
     const TASK_NAME: &'static str = "test.record";
     type Payload = RecordInput;
     type Output = ();
-    type Context = Arc<Mutex<Vec<u32>>>;
     type Error = std::io::Error;
+}
 
-    async fn handle(ctx: Self::Context, data: Self::Payload) -> Result<Self::Output, Self::Error> {
+#[allow(clippy::unused_async_trait_impl)]
+impl Task for RecordTask {
+    type Meta = RecordTaskMeta;
+    type Context = Arc<Mutex<Vec<u32>>>;
+    async fn handle(
+        ctx: Self::Context,
+        data: <Self::Meta as TaskMeta>::Payload,
+    ) -> Result<<Self::Meta as TaskMeta>::Output, <Self::Meta as TaskMeta>::Error> {
         ctx.lock().unwrap().push(data.value);
         Ok(())
     }
@@ -39,7 +47,7 @@ async fn at_schedule_is_sent_once() {
     let source = InMemoryScheduleSource::new();
     source
         .add_schedule(
-            ScheduledTask::new::<RecordTask>(
+            ScheduledTask::new::<RecordTaskMeta>(
                 Trigger::At(Utc::now() - chrono::Duration::seconds(1)),
                 RecordInput { value: 42 },
             )
@@ -95,7 +103,7 @@ async fn interval_schedule_fires_repeatedly() {
     let source = InMemoryScheduleSource::new();
     source
         .add_schedule(
-            ScheduledTask::new::<RecordTask>(
+            ScheduledTask::new::<RecordTaskMeta>(
                 Trigger::Interval(chrono::Duration::seconds(1)),
                 RecordInput { value: 7 },
             )
@@ -149,7 +157,7 @@ async fn cron_schedule_fires_every_second() {
     let source = InMemoryScheduleSource::new();
     source
         .add_schedule(
-            ScheduledTask::new::<RecordTask>(
+            ScheduledTask::new::<RecordTaskMeta>(
                 // Six-field cron: every second.
                 Trigger::Cron("* * * * * *".to_owned()),
                 RecordInput { value: 3 },
@@ -207,7 +215,7 @@ async fn schedule_added_after_startup_is_picked_up_on_refresh() {
         tokio::time::sleep(Duration::from_millis(200)).await;
         adding_source
             .add_schedule(
-                ScheduledTask::new::<RecordTask>(
+                ScheduledTask::new::<RecordTaskMeta>(
                     Trigger::At(Utc::now() - chrono::Duration::seconds(1)),
                     RecordInput { value: 99 },
                 )

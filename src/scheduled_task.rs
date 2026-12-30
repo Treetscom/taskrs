@@ -4,7 +4,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{Task, TaskrsError, TaskrsResult};
+use crate::{TaskMeta, TaskrsError, TaskrsResult};
 
 /// When a [`ScheduledTask`] should fire.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,7 +36,7 @@ pub struct ScheduledTask {
 impl ScheduledTask {
     /// Build a schedule for task `T` from a typed payload. Validates
     /// the trigger (cron must parse, interval must be ≥ 1s).
-    pub fn new<T: Task>(trigger: Trigger, payload: T::Payload) -> TaskrsResult<Self> {
+    pub fn new<T: TaskMeta>(trigger: Trigger, payload: T::Payload) -> TaskrsResult<Self> {
         validate_trigger(&trigger)?;
         Ok(Self {
             schedule_id: Uuid::new_v4(),
@@ -47,7 +47,7 @@ impl ScheduledTask {
     }
 
     /// Build a schedule with a caller-chosen `schedule_id`.
-    pub fn with_id<T: Task>(
+    pub fn with_id<T: TaskMeta>(
         schedule_id: Uuid,
         trigger: Trigger,
         payload: T::Payload,
@@ -80,24 +80,15 @@ fn validate_trigger(trigger: &Trigger) -> TaskrsResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Task;
+    use crate::TaskMeta;
 
-    struct DummyTask;
+    struct DummyTaskMeta;
 
-    #[allow(clippy::unused_async_trait_impl)]
-    impl Task for DummyTask {
+    impl TaskMeta for DummyTaskMeta {
         const TASK_NAME: &'static str = "test.dummy";
         type Payload = u32;
         type Output = ();
-        type Context = ();
         type Error = std::io::Error;
-
-        async fn handle(
-            _ctx: Self::Context,
-            _data: Self::Payload,
-        ) -> Result<Self::Output, Self::Error> {
-            Ok(())
-        }
     }
 
     #[test]
@@ -110,7 +101,7 @@ mod tests {
             Trigger::Interval(chrono::Duration::seconds(60)),
             Trigger::At(at),
         ] {
-            let task = ScheduledTask::new::<DummyTask>(trigger.clone(), 7).unwrap();
+            let task = ScheduledTask::new::<DummyTaskMeta>(trigger.clone(), 7).unwrap();
             assert_eq!(task.task_name, "test.dummy");
             assert_eq!(task.trigger, trigger);
             assert_eq!(task.payload, serde_json::json!(7));
@@ -120,14 +111,14 @@ mod tests {
 
     #[test]
     fn new_rejects_invalid_cron() {
-        let err =
-            ScheduledTask::new::<DummyTask>(Trigger::Cron("not a cron".to_owned()), 7).unwrap_err();
+        let err = ScheduledTask::new::<DummyTaskMeta>(Trigger::Cron("not a cron".to_owned()), 7)
+            .unwrap_err();
         assert!(matches!(err, TaskrsError::InvalidSchedule(_)), "{err}");
         assert!(err.to_string().contains("not a cron"), "{err}");
 
         // Five-field (classic) cron is rejected: the parser wants six.
-        let err =
-            ScheduledTask::new::<DummyTask>(Trigger::Cron("* * * * *".to_owned()), 7).unwrap_err();
+        let err = ScheduledTask::new::<DummyTaskMeta>(Trigger::Cron("* * * * *".to_owned()), 7)
+            .unwrap_err();
         assert!(matches!(err, TaskrsError::InvalidSchedule(_)), "{err}");
     }
 
@@ -138,7 +129,8 @@ mod tests {
             chrono::Duration::milliseconds(999),
             chrono::Duration::seconds(-5),
         ] {
-            let err = ScheduledTask::new::<DummyTask>(Trigger::Interval(interval), 7).unwrap_err();
+            let err =
+                ScheduledTask::new::<DummyTaskMeta>(Trigger::Interval(interval), 7).unwrap_err();
             assert!(matches!(err, TaskrsError::InvalidSchedule(_)), "{err}");
             assert!(err.to_string().contains("at least 1 second"), "{err}");
         }
@@ -147,7 +139,7 @@ mod tests {
     #[test]
     fn with_id_keeps_the_caller_chosen_id() {
         let id = Uuid::new_v4();
-        let task = ScheduledTask::with_id::<DummyTask>(
+        let task = ScheduledTask::with_id::<DummyTaskMeta>(
             id,
             Trigger::Interval(chrono::Duration::seconds(30)),
             3,
@@ -159,7 +151,7 @@ mod tests {
 
     #[test]
     fn with_id_still_validates_the_trigger() {
-        let err = ScheduledTask::with_id::<DummyTask>(
+        let err = ScheduledTask::with_id::<DummyTaskMeta>(
             Uuid::new_v4(),
             Trigger::Interval(chrono::Duration::zero()),
             3,
@@ -176,7 +168,7 @@ mod tests {
             Trigger::At(DateTime::from_timestamp(1_700_000_000, 0).unwrap()),
         ];
         for trigger in triggers {
-            let task = ScheduledTask::new::<DummyTask>(trigger, 7).unwrap();
+            let task = ScheduledTask::new::<DummyTaskMeta>(trigger, 7).unwrap();
             let decoded: ScheduledTask =
                 serde_json::from_str(&serde_json::to_string(&task).unwrap()).unwrap();
             assert_eq!(decoded, task);
@@ -185,12 +177,16 @@ mod tests {
 
     #[test]
     fn equality_distinguishes_triggers_and_payloads() {
-        let a =
-            ScheduledTask::new::<DummyTask>(Trigger::Interval(chrono::Duration::seconds(60)), 1)
-                .unwrap();
-        let b =
-            ScheduledTask::new::<DummyTask>(Trigger::Interval(chrono::Duration::seconds(60)), 2)
-                .unwrap();
+        let a = ScheduledTask::new::<DummyTaskMeta>(
+            Trigger::Interval(chrono::Duration::seconds(60)),
+            1,
+        )
+        .unwrap();
+        let b = ScheduledTask::new::<DummyTaskMeta>(
+            Trigger::Interval(chrono::Duration::seconds(60)),
+            2,
+        )
+        .unwrap();
         assert_ne!(a, b);
         let mut same = a.clone();
         same.schedule_id = Uuid::new_v4();

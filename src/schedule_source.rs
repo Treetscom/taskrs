@@ -71,24 +71,15 @@ pub trait ScheduleSource: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Task, Trigger};
+    use crate::{TaskMeta, Trigger};
 
-    struct DummyTask;
+    struct DummyTaskMeta;
 
-    #[allow(clippy::unused_async_trait_impl)]
-    impl Task for DummyTask {
+    impl TaskMeta for DummyTaskMeta {
         const TASK_NAME: &'static str = "test.dummy";
         type Payload = u32;
         type Output = ();
-        type Context = ();
         type Error = std::io::Error;
-
-        async fn handle(
-            _ctx: Self::Context,
-            _data: Self::Payload,
-        ) -> Result<Self::Output, Self::Error> {
-            Ok(())
-        }
     }
 
     /// Implements only the one required method; every other behavior
@@ -105,7 +96,7 @@ mod tests {
     }
 
     fn sample_schedule() -> ScheduledTask {
-        ScheduledTask::new::<DummyTask>(Trigger::Interval(chrono::Duration::seconds(60)), 7)
+        ScheduledTask::new::<DummyTaskMeta>(Trigger::Interval(chrono::Duration::seconds(60)), 7)
             .unwrap()
     }
 

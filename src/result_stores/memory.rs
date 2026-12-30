@@ -36,24 +36,15 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
-    use crate::{OnErrorDecision, Task, TaskrsError};
+    use crate::{OnErrorDecision, TaskMeta, TaskrsError};
 
-    struct DoubleTask;
+    struct DoubleTaskMeta;
 
-    #[allow(clippy::unused_async_trait_impl)]
-    impl Task for DoubleTask {
+    impl TaskMeta for DoubleTaskMeta {
         const TASK_NAME: &'static str = "test.double";
         type Payload = u32;
         type Output = u32;
-        type Context = ();
         type Error = std::io::Error;
-
-        async fn handle(
-            _ctx: Self::Context,
-            data: Self::Payload,
-        ) -> Result<Self::Output, Self::Error> {
-            Ok(data * 2)
-        }
     }
 
     #[tokio::test]
@@ -69,7 +60,7 @@ mod tests {
             .unwrap();
 
         let result = store
-            .wait_result_typed::<DoubleTask>(task_id, None, Some(Duration::from_secs(1)))
+            .wait_result_typed::<DoubleTaskMeta>(task_id, None, Some(Duration::from_secs(1)))
             .await
             .unwrap();
         assert_eq!(
@@ -95,7 +86,7 @@ mod tests {
             .unwrap();
 
         let result = store
-            .wait_result_typed::<DoubleTask>(task_id, None, Some(Duration::from_secs(1)))
+            .wait_result_typed::<DoubleTaskMeta>(task_id, None, Some(Duration::from_secs(1)))
             .await
             .unwrap();
         assert_eq!(

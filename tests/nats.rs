@@ -7,7 +7,7 @@ use std::time::Duration;
 use async_nats::jetstream::{self, consumer, stream};
 use serde::{Deserialize, Serialize};
 use taskrs::{
-    InMemoryResultStore, NatsTaskEngine, OnErrorDecision, ResultStore, Task, TaskEngine,
+    InMemoryResultStore, NatsTaskEngine, OnErrorDecision, ResultStore, Task, TaskEngine, TaskMeta,
     TaskRegistry, TaskResult,
 };
 
@@ -59,52 +59,76 @@ struct DoubleInput {
 // JetStream forbids overlapping subjects across streams, so each
 // test that uses a doubling task gets its own subject.
 macro_rules! double_task {
-    ($name:ident, $subject:literal) => {
+    ($name:ident, $meta:ident, $subject:literal) => {
+        #[derive(Clone, Copy)]
+        struct $meta;
+
+        impl TaskMeta for $meta {
+            const TASK_NAME: &'static str = $subject;
+            type Payload = DoubleInput;
+            type Output = u32;
+            type Error = std::io::Error;
+        }
+
         #[derive(Clone, Copy)]
         struct $name;
 
         #[allow(clippy::unused_async_trait_impl)]
         impl Task for $name {
-            const TASK_NAME: &'static str = $subject;
-            type Payload = DoubleInput;
-            type Output = u32;
+            type Meta = $meta;
             type Context = ();
-            type Error = std::io::Error;
 
             async fn handle(
                 _ctx: Self::Context,
-                data: Self::Payload,
-            ) -> Result<Self::Output, Self::Error> {
+                data: <Self::Meta as TaskMeta>::Payload,
+            ) -> Result<<Self::Meta as TaskMeta>::Output, <Self::Meta as TaskMeta>::Error> {
                 Ok(data.value * 2)
             }
         }
     };
 }
 
-double_task!(DoubleTaskA, "test.nats.double.a");
-double_task!(DoubleTaskB, "test.nats.double.b");
+double_task!(DoubleTaskA, DoubleTaskAMeta, "test.nats.double.a");
+double_task!(DoubleTaskB, DoubleTaskBMeta, "test.nats.double.b");
+
+#[derive(Clone, Copy)]
+struct DropTaskMeta;
+
+impl TaskMeta for DropTaskMeta {
+    const TASK_NAME: &'static str = "test.nats.drop";
+    type Payload = ();
+    type Output = ();
+    type Error = std::io::Error;
+}
 
 #[derive(Clone, Copy)]
 struct DropTask;
 
 #[allow(clippy::unused_async_trait_impl)]
 impl Task for DropTask {
-    const TASK_NAME: &'static str = "test.nats.drop";
-    type Payload = ();
-    type Output = ();
+    type Meta = DropTaskMeta;
     type Context = ();
-    type Error = std::io::Error;
 
-    fn on_error(_error: &Self::Error) -> OnErrorDecision {
+    fn on_error(_error: &<Self::Meta as TaskMeta>::Error) -> OnErrorDecision {
         OnErrorDecision::Drop
     }
 
     async fn handle(
         _ctx: Self::Context,
-        _data: Self::Payload,
-    ) -> Result<Self::Output, Self::Error> {
+        _data: <Self::Meta as TaskMeta>::Payload,
+    ) -> Result<<Self::Meta as TaskMeta>::Output, <Self::Meta as TaskMeta>::Error> {
         Err(std::io::Error::other("drop me"))
     }
+}
+
+#[derive(Clone, Copy)]
+struct RetryTaskMeta;
+
+impl TaskMeta for RetryTaskMeta {
+    const TASK_NAME: &'static str = "test.nats.retry";
+    type Payload = ();
+    type Output = ();
+    type Error = std::io::Error;
 }
 
 #[derive(Clone, Copy)]
@@ -112,18 +136,28 @@ struct RetryTask;
 
 #[allow(clippy::unused_async_trait_impl)]
 impl Task for RetryTask {
-    const TASK_NAME: &'static str = "test.nats.retry";
-    type Payload = ();
-    type Output = ();
+    type Meta = RetryTaskMeta;
     type Context = Arc<Mutex<usize>>;
-    type Error = std::io::Error;
 
     // Default on_error: Retry. Nothing is stored while retrying.
 
-    async fn handle(ctx: Self::Context, _data: Self::Payload) -> Result<Self::Output, Self::Error> {
+    async fn handle(
+        ctx: Self::Context,
+        _data: <Self::Meta as TaskMeta>::Payload,
+    ) -> Result<<Self::Meta as TaskMeta>::Output, <Self::Meta as TaskMeta>::Error> {
         *ctx.lock().unwrap() += 1;
         Err(std::io::Error::other("retry me"))
     }
+}
+
+#[derive(Clone, Copy)]
+struct RetryDelayTaskMeta;
+
+impl TaskMeta for RetryDelayTaskMeta {
+    const TASK_NAME: &'static str = "test.nats.retry_delay";
+    type Payload = ();
+    type Output = ();
+    type Error = std::io::Error;
 }
 
 #[derive(Clone, Copy)]
@@ -131,17 +165,17 @@ struct RetryDelayTask;
 
 #[allow(clippy::unused_async_trait_impl)]
 impl Task for RetryDelayTask {
-    const TASK_NAME: &'static str = "test.nats.retry_delay";
-    type Payload = ();
-    type Output = ();
+    type Meta = RetryDelayTaskMeta;
     type Context = Arc<Mutex<usize>>;
-    type Error = std::io::Error;
 
-    fn on_error(_error: &Self::Error) -> OnErrorDecision {
+    fn on_error(_error: &<Self::Meta as TaskMeta>::Error) -> OnErrorDecision {
         OnErrorDecision::RetryDelay(Duration::from_secs(30))
     }
 
-    async fn handle(ctx: Self::Context, _data: Self::Payload) -> Result<Self::Output, Self::Error> {
+    async fn handle(
+        ctx: Self::Context,
+        _data: <Self::Meta as TaskMeta>::Payload,
+    ) -> Result<<Self::Meta as TaskMeta>::Output, <Self::Meta as TaskMeta>::Error> {
         *ctx.lock().unwrap() += 1;
         Err(std::io::Error::other("retry me later"))
     }
@@ -154,7 +188,12 @@ impl Task for RetryDelayTask {
 async fn startup_is_idempotent_and_send_round_trips_through_jetstream() {
     let js = connect().await;
     let (stream_name, consumer_name) = unique_names();
-    let mut engine = engine_for(&js, &stream_name, &consumer_name, &[DoubleTaskA::TASK_NAME]);
+    let mut engine = engine_for(
+        &js,
+        &stream_name,
+        &consumer_name,
+        &[DoubleTaskAMeta::TASK_NAME],
+    );
     engine.startup().await.unwrap();
     // create_or_update_stream: calling startup again is fine.
     engine.startup().await.unwrap();
@@ -167,9 +206,14 @@ async fn startup_is_idempotent_and_send_round_trips_through_jetstream() {
     let listen = tokio::spawn(async move { engine.listen(registry, listen_store).await });
 
     // Send via a fresh engine handle (send only needs the context).
-    let sender = engine_for(&js, &stream_name, &consumer_name, &[DoubleTaskA::TASK_NAME]);
+    let sender = engine_for(
+        &js,
+        &stream_name,
+        &consumer_name,
+        &[DoubleTaskAMeta::TASK_NAME],
+    );
     let task_id = sender
-        .send::<DoubleTaskA>(DoubleInput { value: 21 })
+        .send::<DoubleTaskAMeta>(DoubleInput { value: 21 })
         .await
         .unwrap();
 
@@ -194,7 +238,12 @@ async fn startup_is_idempotent_and_send_round_trips_through_jetstream() {
 async fn terminal_error_is_stored_with_its_decision() {
     let js = connect().await;
     let (stream_name, consumer_name) = unique_names();
-    let mut engine = engine_for(&js, &stream_name, &consumer_name, &[DropTask::TASK_NAME]);
+    let mut engine = engine_for(
+        &js,
+        &stream_name,
+        &consumer_name,
+        &[DropTaskMeta::TASK_NAME],
+    );
     engine.startup().await.unwrap();
 
     let mut registry = TaskRegistry::new(());
@@ -203,8 +252,13 @@ async fn terminal_error_is_stored_with_its_decision() {
     let listen_store = store.clone();
     let listen = tokio::spawn(async move { engine.listen(registry, listen_store).await });
 
-    let sender = engine_for(&js, &stream_name, &consumer_name, &[DropTask::TASK_NAME]);
-    let task_id = sender.send::<DropTask>(()).await.unwrap();
+    let sender = engine_for(
+        &js,
+        &stream_name,
+        &consumer_name,
+        &[DropTaskMeta::TASK_NAME],
+    );
+    let task_id = sender.send::<DropTaskMeta>(()).await.unwrap();
 
     let TaskResult::Error {
         decision, message, ..
@@ -227,7 +281,12 @@ async fn terminal_error_is_stored_with_its_decision() {
 async fn retrying_task_stores_nothing_while_it_retries() {
     let js = connect().await;
     let (stream_name, consumer_name) = unique_names();
-    let mut engine = engine_for(&js, &stream_name, &consumer_name, &[RetryTask::TASK_NAME]);
+    let mut engine = engine_for(
+        &js,
+        &stream_name,
+        &consumer_name,
+        &[RetryTaskMeta::TASK_NAME],
+    );
     engine.startup().await.unwrap();
 
     let calls: Arc<Mutex<usize>> = Arc::new(Mutex::new(0));
@@ -237,8 +296,13 @@ async fn retrying_task_stores_nothing_while_it_retries() {
     let listen_store = store.clone();
     let listen = tokio::spawn(async move { engine.listen(registry, listen_store).await });
 
-    let sender = engine_for(&js, &stream_name, &consumer_name, &[RetryTask::TASK_NAME]);
-    let task_id = sender.send::<RetryTask>(()).await.unwrap();
+    let sender = engine_for(
+        &js,
+        &stream_name,
+        &consumer_name,
+        &[RetryTaskMeta::TASK_NAME],
+    );
+    let task_id = sender.send::<RetryTaskMeta>(()).await.unwrap();
 
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(*calls.lock().unwrap() >= 1, "handler should have run");
@@ -257,7 +321,7 @@ async fn retry_delay_task_stores_nothing_and_is_not_redelivered_immediately() {
         &js,
         &stream_name,
         &consumer_name,
-        &[RetryDelayTask::TASK_NAME],
+        &[RetryDelayTaskMeta::TASK_NAME],
     );
     engine.startup().await.unwrap();
 
@@ -272,9 +336,9 @@ async fn retry_delay_task_stores_nothing_and_is_not_redelivered_immediately() {
         &js,
         &stream_name,
         &consumer_name,
-        &[RetryDelayTask::TASK_NAME],
+        &[RetryDelayTaskMeta::TASK_NAME],
     );
-    let task_id = sender.send::<RetryDelayTask>(()).await.unwrap();
+    let task_id = sender.send::<RetryDelayTaskMeta>(()).await.unwrap();
 
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(
@@ -293,7 +357,12 @@ async fn retry_delay_task_stores_nothing_and_is_not_redelivered_immediately() {
 async fn malformed_message_is_terminated_and_loop_continues() {
     let js = connect().await;
     let (stream_name, consumer_name) = unique_names();
-    let mut engine = engine_for(&js, &stream_name, &consumer_name, &[DoubleTaskB::TASK_NAME]);
+    let mut engine = engine_for(
+        &js,
+        &stream_name,
+        &consumer_name,
+        &[DoubleTaskBMeta::TASK_NAME],
+    );
     engine.startup().await.unwrap();
 
     let mut registry = TaskRegistry::new(());
@@ -304,13 +373,18 @@ async fn malformed_message_is_terminated_and_loop_continues() {
 
     // Raw garbage on a registered subject: no task_id, so nothing can
     // be stored; the message must be terminated, not wedged.
-    js.publish(DoubleTaskB::TASK_NAME, "garbage".into())
+    js.publish(DoubleTaskBMeta::TASK_NAME, "garbage".into())
         .await
         .unwrap();
 
-    let sender = engine_for(&js, &stream_name, &consumer_name, &[DoubleTaskB::TASK_NAME]);
+    let sender = engine_for(
+        &js,
+        &stream_name,
+        &consumer_name,
+        &[DoubleTaskBMeta::TASK_NAME],
+    );
     let task_id = sender
-        .send::<DoubleTaskB>(DoubleInput { value: 4 })
+        .send::<DoubleTaskBMeta>(DoubleInput { value: 4 })
         .await
         .unwrap();
     let result = store

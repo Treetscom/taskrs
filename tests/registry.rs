@@ -1,7 +1,9 @@
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use taskrs::{OnErrorDecision, Task, TaskRegistry, TaskResult, TaskrsError, TaskrsMessage};
+use taskrs::{
+    OnErrorDecision, Task, TaskMeta, TaskRegistry, TaskResult, TaskrsError, TaskrsMessage,
+};
 
 #[derive(Clone, Copy)]
 struct DoubleTask;
@@ -11,15 +13,23 @@ struct DoubleInput {
     value: u32,
 }
 
-#[allow(clippy::unused_async_trait_impl)]
-impl Task for DoubleTask {
+struct DoubleTaskMeta;
+
+impl TaskMeta for DoubleTaskMeta {
     const TASK_NAME: &'static str = "test.double";
     type Payload = DoubleInput;
     type Output = u32;
-    type Context = ();
     type Error = std::io::Error;
+}
 
-    async fn handle(_ctx: Self::Context, data: Self::Payload) -> Result<Self::Output, Self::Error> {
+#[allow(clippy::unused_async_trait_impl)]
+impl Task for DoubleTask {
+    type Meta = DoubleTaskMeta;
+    type Context = ();
+    async fn handle(
+        _ctx: Self::Context,
+        data: <Self::Meta as TaskMeta>::Payload,
+    ) -> Result<<Self::Meta as TaskMeta>::Output, <Self::Meta as TaskMeta>::Error> {
         Ok(data.value * 2)
     }
 }
@@ -27,18 +37,23 @@ impl Task for DoubleTask {
 #[derive(Clone, Copy)]
 struct ZebraTask;
 
-#[allow(clippy::unused_async_trait_impl)]
-impl Task for ZebraTask {
+struct ZebraTaskMeta;
+
+impl TaskMeta for ZebraTaskMeta {
     const TASK_NAME: &'static str = "test.zebra";
     type Payload = ();
     type Output = ();
-    type Context = ();
     type Error = std::io::Error;
+}
 
+#[allow(clippy::unused_async_trait_impl)]
+impl Task for ZebraTask {
+    type Meta = ZebraTaskMeta;
+    type Context = ();
     async fn handle(
         _ctx: Self::Context,
-        _data: Self::Payload,
-    ) -> Result<Self::Output, Self::Error> {
+        _data: <Self::Meta as TaskMeta>::Payload,
+    ) -> Result<<Self::Meta as TaskMeta>::Output, <Self::Meta as TaskMeta>::Error> {
         Ok(())
     }
 }
@@ -46,18 +61,23 @@ impl Task for ZebraTask {
 #[derive(Clone, Copy)]
 struct AlphaTask;
 
-#[allow(clippy::unused_async_trait_impl)]
-impl Task for AlphaTask {
+struct AlphaTaskMeta;
+
+impl TaskMeta for AlphaTaskMeta {
     const TASK_NAME: &'static str = "test.alpha";
     type Payload = ();
     type Output = ();
-    type Context = ();
     type Error = std::io::Error;
+}
 
+#[allow(clippy::unused_async_trait_impl)]
+impl Task for AlphaTask {
+    type Meta = AlphaTaskMeta;
+    type Context = ();
     async fn handle(
         _ctx: Self::Context,
-        _data: Self::Payload,
-    ) -> Result<Self::Output, Self::Error> {
+        _data: <Self::Meta as TaskMeta>::Payload,
+    ) -> Result<<Self::Meta as TaskMeta>::Output, <Self::Meta as TaskMeta>::Error> {
         Ok(())
     }
 }
@@ -65,22 +85,27 @@ impl Task for AlphaTask {
 #[derive(Clone, Copy)]
 struct RetryDelayTask;
 
-#[allow(clippy::unused_async_trait_impl)]
-impl Task for RetryDelayTask {
+struct RetryDelayTaskMeta;
+
+impl TaskMeta for RetryDelayTaskMeta {
     const TASK_NAME: &'static str = "test.retry_delay";
     type Payload = ();
     type Output = ();
-    type Context = ();
     type Error = std::io::Error;
+}
 
-    fn on_error(_error: &Self::Error) -> OnErrorDecision {
+#[allow(clippy::unused_async_trait_impl)]
+impl Task for RetryDelayTask {
+    type Meta = RetryDelayTaskMeta;
+    type Context = ();
+    fn on_error(_error: &<Self::Meta as TaskMeta>::Error) -> OnErrorDecision {
         OnErrorDecision::RetryDelay(Duration::from_secs(9))
     }
 
     async fn handle(
         _ctx: Self::Context,
-        _data: Self::Payload,
-    ) -> Result<Self::Output, Self::Error> {
+        _data: <Self::Meta as TaskMeta>::Payload,
+    ) -> Result<<Self::Meta as TaskMeta>::Output, <Self::Meta as TaskMeta>::Error> {
         Err(std::io::Error::other("try again later"))
     }
 }
@@ -98,7 +123,7 @@ fn init_tracing() {
     });
 }
 
-fn envelope<T: Task>(payload: T::Payload) -> Vec<u8> {
+fn envelope<T: TaskMeta>(payload: T::Payload) -> Vec<u8> {
     serde_json::to_vec(&TaskrsMessage {
         task_id: uuid::Uuid::new_v4(),
         task_name: T::TASK_NAME.to_owned(),
@@ -129,7 +154,7 @@ async fn execute_rejects_malformed_envelopes_as_json_errors() {
 
     for payload in [b"not json".as_slice(), b"{}".as_slice()] {
         let err = registry
-            .execute(DoubleTask::TASK_NAME, payload)
+            .execute(DoubleTaskMeta::TASK_NAME, payload)
             .await
             .unwrap_err();
         assert!(matches!(err, TaskrsError::Json(_)), "{err}");
@@ -144,12 +169,12 @@ async fn execute_rejects_payload_of_the_wrong_type() {
 
     let message = TaskrsMessage {
         task_id: uuid::Uuid::new_v4(),
-        task_name: DoubleTask::TASK_NAME.to_owned(),
+        task_name: DoubleTaskMeta::TASK_NAME.to_owned(),
         payload: serde_json::json!({ "value": "not a number" }),
     };
     let err = registry
         .execute(
-            DoubleTask::TASK_NAME,
+            DoubleTaskMeta::TASK_NAME,
             &serde_json::to_vec(&message).unwrap(),
         )
         .await
@@ -164,7 +189,10 @@ async fn handler_error_is_a_result_not_an_err_with_the_on_error_decision() {
     registry.register::<RetryDelayTask>().unwrap();
 
     let result = registry
-        .execute(RetryDelayTask::TASK_NAME, &envelope::<RetryDelayTask>(()))
+        .execute(
+            RetryDelayTaskMeta::TASK_NAME,
+            &envelope::<RetryDelayTaskMeta>(()),
+        )
         .await
         .unwrap();
     let TaskResult::Error {
@@ -192,8 +220,8 @@ async fn failed_duplicate_registration_keeps_the_original_handler() {
 
     let result = registry
         .execute(
-            DoubleTask::TASK_NAME,
-            &envelope::<DoubleTask>(DoubleInput { value: 3 }),
+            DoubleTaskMeta::TASK_NAME,
+            &envelope::<DoubleTaskMeta>(DoubleInput { value: 3 }),
         )
         .await
         .unwrap();

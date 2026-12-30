@@ -20,7 +20,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use taskrs::{
-    InMemoryEngine, InMemoryResultStore, OnErrorDecision, ResultStore, Task, TaskEngine,
+    InMemoryEngine, InMemoryResultStore, OnErrorDecision, ResultStore, Task, TaskEngine, TaskMeta,
     TaskRegistry, TaskResult, TaskrsError, TaskrsMessage,
 };
 
@@ -34,15 +34,23 @@ struct DoubleInput {
     value: u32,
 }
 
-#[allow(clippy::unused_async_trait_impl)]
-impl Task for DoubleTask {
+struct DoubleTaskMeta;
+
+impl TaskMeta for DoubleTaskMeta {
     const TASK_NAME: &'static str = "test.double";
     type Payload = DoubleInput;
     type Output = u32;
-    type Context = ();
     type Error = std::io::Error;
+}
 
-    async fn handle(_ctx: Self::Context, data: Self::Payload) -> Result<Self::Output, Self::Error> {
+#[allow(clippy::unused_async_trait_impl)]
+impl Task for DoubleTask {
+    type Meta = DoubleTaskMeta;
+    type Context = ();
+    async fn handle(
+        _ctx: Self::Context,
+        data: <Self::Meta as TaskMeta>::Payload,
+    ) -> Result<<Self::Meta as TaskMeta>::Output, <Self::Meta as TaskMeta>::Error> {
         Ok(data.value * 2)
     }
 }
@@ -50,22 +58,27 @@ impl Task for DoubleTask {
 #[derive(Clone, Copy)]
 struct FailingTask;
 
-#[allow(clippy::unused_async_trait_impl)]
-impl Task for FailingTask {
+struct FailingTaskMeta;
+
+impl TaskMeta for FailingTaskMeta {
     const TASK_NAME: &'static str = "test.failing";
     type Payload = ();
     type Output = ();
-    type Context = ();
     type Error = std::io::Error;
+}
 
-    fn on_error(_error: &Self::Error) -> OnErrorDecision {
+#[allow(clippy::unused_async_trait_impl)]
+impl Task for FailingTask {
+    type Meta = FailingTaskMeta;
+    type Context = ();
+    fn on_error(_error: &<Self::Meta as TaskMeta>::Error) -> OnErrorDecision {
         OnErrorDecision::Drop
     }
 
     async fn handle(
         _ctx: Self::Context,
-        _data: Self::Payload,
-    ) -> Result<Self::Output, Self::Error> {
+        _data: <Self::Meta as TaskMeta>::Payload,
+    ) -> Result<<Self::Meta as TaskMeta>::Output, <Self::Meta as TaskMeta>::Error> {
         Err(std::io::Error::other("boom"))
     }
 }
@@ -152,21 +165,29 @@ struct AddMemberInput {
     member: String,
 }
 
-#[allow(clippy::unused_async_trait_impl)]
-impl Task for AddMemberTask {
+struct AddMemberTaskMeta;
+
+impl TaskMeta for AddMemberTaskMeta {
     const TASK_NAME: &'static str = "test.add_member";
     type Payload = AddMemberInput;
     type Output = BTreeSet<String>;
-    type Context = Arc<dyn RedisSet>;
     type Error = std::io::Error;
+}
 
-    async fn handle(ctx: Self::Context, data: Self::Payload) -> Result<Self::Output, Self::Error> {
+#[allow(clippy::unused_async_trait_impl)]
+impl Task for AddMemberTask {
+    type Meta = AddMemberTaskMeta;
+    type Context = Arc<dyn RedisSet>;
+    async fn handle(
+        ctx: Self::Context,
+        data: <Self::Meta as TaskMeta>::Payload,
+    ) -> Result<<Self::Meta as TaskMeta>::Output, <Self::Meta as TaskMeta>::Error> {
         ctx.sadd(&data.key, &data.member).await?;
         ctx.smembers(&data.key).await
     }
 }
 
-fn envelope<T: Task>(payload: T::Payload) -> Vec<u8> {
+fn envelope<T: TaskMeta>(payload: T::Payload) -> Vec<u8> {
     serde_json::to_vec(&TaskrsMessage {
         task_id: uuid::Uuid::new_v4(),
         task_name: T::TASK_NAME.to_owned(),
@@ -226,8 +247,8 @@ async fn registry_dispatch_converts_app_context_and_deserializes() {
 
     let result = registry
         .execute(
-            AddMemberTask::TASK_NAME,
-            &envelope::<AddMemberTask>(AddMemberInput {
+            AddMemberTaskMeta::TASK_NAME,
+            &envelope::<AddMemberTaskMeta>(AddMemberInput {
                 key: "members".to_owned(),
                 member: "alice".to_owned(),
             }),
@@ -277,7 +298,7 @@ async fn engine_round_trip_uses_fake_context() {
     });
 
     let task_id = sender
-        .send::<AddMemberTask>(AddMemberInput {
+        .send::<AddMemberTaskMeta>(AddMemberInput {
             key: "members".to_owned(),
             member: "alice".to_owned(),
         })
@@ -285,7 +306,11 @@ async fn engine_round_trip_uses_fake_context() {
         .unwrap();
 
     let result = store
-        .wait_result_typed::<AddMemberTask>(task_id, None, Some(std::time::Duration::from_secs(5)))
+        .wait_result_typed::<AddMemberTaskMeta>(
+            task_id,
+            None,
+            Some(std::time::Duration::from_secs(5)),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -315,7 +340,7 @@ async fn engine_stores_terminal_error_with_on_error_decision() {
         engine.listen(registry, listen_store).await.unwrap();
     });
 
-    let task_id = sender.send::<FailingTask>(()).await.unwrap();
+    let task_id = sender.send::<FailingTaskMeta>(()).await.unwrap();
     let result = store
         .wait_result(task_id, None, Some(std::time::Duration::from_secs(5)))
         .await
