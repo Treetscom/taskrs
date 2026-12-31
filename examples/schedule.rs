@@ -5,12 +5,14 @@
 //! cargo run --example schedule
 //! ```
 //!
-//! The worker (`listen`) runs in the background while `main` runs
-//! the scheduler loop. Schedules are added once at startup; the
-//! scheduler re-queries the source every `update_interval` and
-//! sends whatever is due. The three triggers below all fire:
-//! cron every second, interval every two seconds, and a one-shot
-//! three seconds from startup.
+//! The worker (`listen`) and the scheduler loop run in the
+//! background; `main` exits after the first scheduled message is
+//! handled, like the other examples. Schedules are added once at
+//! startup; the scheduler re-queries the source every
+//! `update_interval` and sends whatever is due. The three triggers
+//! below (cron every second, interval every two seconds, and a
+//! one-shot three seconds from startup) all become due quickly, so
+//! only the earliest firing is observed before the exit.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -41,12 +43,16 @@ impl TaskMeta for PingTaskMeta {
 #[allow(clippy::unused_async_trait_impl)]
 impl Task for PingTask {
     type Meta = PingTaskMeta;
-    type Context = ();
+    // The scheduler generates task ids internally, so `main` cannot
+    // wait on a known `task_id` like the other examples. Instead the
+    // first handled message wakes `main` through this shared flag.
+    type Context = Arc<tokio::sync::Notify>;
     async fn handle(
-        _ctx: Self::Context,
+        first_handled: Self::Context,
         data: <Self::Meta as TaskMeta>::Payload,
     ) -> Result<<Self::Meta as TaskMeta>::Output, <Self::Meta as TaskMeta>::Error> {
         tracing::info!(message = %data.message, "ping");
+        first_handled.notify_one();
         Ok(())
     }
 }
@@ -99,14 +105,15 @@ async fn main() {
         .await
         .unwrap();
 
-    let mut registry = TaskRegistry::new(());
+    let first_handled = Arc::new(tokio::sync::Notify::new());
+    let mut registry = TaskRegistry::new(first_handled.clone());
     registry.register::<PingTask>().unwrap();
     let engine = InMemoryEngine::new();
     let store = InMemoryResultStore::new();
 
     // Worker: handles tasks the scheduler sends.
     let scheduler_engine = engine.clone();
-    tokio::task::spawn(async move {
+    let listen_task = tokio::spawn(async move {
         engine.listen(registry, store).await.unwrap();
     });
 
@@ -116,8 +123,22 @@ async fn main() {
     );
     scheduler.startup().await.unwrap();
     // Refresh every minute (default), check readiness every 200ms.
-    scheduler
-        .run(None, Some(Duration::from_millis(200)), false, None)
-        .await
-        .unwrap();
+    let scheduler_task = tokio::spawn(async move {
+        scheduler
+            .run(None, Some(Duration::from_millis(200)), false, None)
+            .await
+            .unwrap();
+    });
+
+    tokio::select! {
+        () = first_handled.notified() => {
+            tracing::info!("first scheduled message handled, exiting");
+        },
+        listen = listen_task => {
+            tracing::info!("Worker stopped: {listen:?}");
+        },
+        scheduler = scheduler_task => {
+            tracing::info!("Scheduler stopped: {scheduler:?}");
+        }
+    }
 }

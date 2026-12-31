@@ -3,7 +3,8 @@ use aes_gcm::{
     aead::{Aead, AeadCore, Generate, Key, KeyInit, array::typenum::Unsigned},
 };
 use taskrs::{
-    InMemoryEngine, InMemoryResultStore, Task, TaskEngine, TaskMeta, TaskRegistry, TaskrsSerializer,
+    InMemoryEngine, InMemoryResultStore, ResultStore, Task, TaskEngine, TaskMeta, TaskRegistry,
+    TaskrsSerializer,
 };
 
 #[derive(Clone, Copy)]
@@ -136,9 +137,25 @@ async fn main() {
         })
         .await
         .unwrap();
+
     tracing::info!(task_id = %task_id, "sent task");
-    tracing::info!("listening");
-    engine.listen(registry, store).await.unwrap();
+
+    let store_task = store.clone();
+    let engine_task = tokio::spawn(async move {
+        tracing::info!("listening");
+        engine.listen(registry, store_task).await.unwrap();
+    });
+
+    let wait_task = store.wait_result_typed::<SimpleTaskMeta>(task_id, None, None);
+
+    tokio::select! {
+        waited = wait_task => {
+            tracing::info!("Task completed with: {waited:?}");
+        },
+        engine = engine_task => {
+            tracing::info!("Engine stopped: {engine:?}");
+        }
+    }
 }
 
 #[cfg(test)]
