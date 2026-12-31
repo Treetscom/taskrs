@@ -1,0 +1,48 @@
+name: release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event.release.tag_name }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  publish:
+    runs-on: kube-infra-self-hosted
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Install cargo-edit
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: cargo-edit
+
+      # Tags are bare semver (e.g. "0.3.0"); strip a stray "v" and let
+      # cargo set-version validate it and update Cargo.toml + Cargo.lock.
+      - name: Set version from release tag
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: cargo set-version --package taskrs "${RELEASE_TAG#v}"
+
+      - name: Publish to crates.io
+        uses: katyo/publish-crates@v2
+        with:
+          registry-token: ${{ secrets.CRATES_TOKEN }}
+          # set-version dirties Cargo.toml/Cargo.lock, which cargo publish
+          # otherwise refuses.
+          args: --allow-dirty
+          # Single crate; skip the action's GitHub-API change check.
+          check-repo: false
