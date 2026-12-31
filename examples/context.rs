@@ -34,7 +34,9 @@ use std::{
 };
 
 use redis::AsyncCommands;
-use taskrs::{InMemoryEngine, InMemoryResultStore, Task, TaskEngine, TaskMeta, TaskRegistry};
+use taskrs::{
+    InMemoryEngine, InMemoryResultStore, ResultStore, Task, TaskEngine, TaskMeta, TaskRegistry,
+};
 
 /// The only Redis operations this task needs. Keeping the trait
 /// narrow is what makes the fake in the tests a few lines.
@@ -177,6 +179,23 @@ async fn main() {
         .unwrap();
     tracing::info!(task_id = %task_id, "sent task");
 
-    tracing::info!("listening");
-    engine.listen(registry, store).await.unwrap();
+    // `listen` runs until the process exits, so run it in the
+    // background and exit once the first (only) task has a result,
+    // like `examples/custom_serializer.rs`.
+    let listen_store = store.clone();
+    let engine_task = tokio::spawn(async move {
+        tracing::info!("listening");
+        engine.listen(registry, listen_store).await.unwrap();
+    });
+
+    let wait_task = store.wait_result_typed::<AddMemberTaskMeta>(task_id, None, None);
+
+    tokio::select! {
+        waited = wait_task => {
+            tracing::info!("Task completed with: {waited:?}");
+        },
+        engine = engine_task => {
+            tracing::info!("Engine stopped: {engine:?}");
+        }
+    }
 }

@@ -18,7 +18,9 @@
 
 use std::time::Duration;
 
-use taskrs::{InMemoryEngine, RedisResultStore, Task, TaskEngine, TaskMeta, TaskRegistry};
+use taskrs::{
+    InMemoryEngine, RedisResultStore, ResultStore, Task, TaskEngine, TaskMeta, TaskRegistry,
+};
 
 #[derive(Clone, Copy)]
 pub struct DoubleTask;
@@ -78,6 +80,23 @@ async fn main() {
         .unwrap();
     tracing::info!(task_id = %task_id, "sent task");
 
-    tracing::info!("listening");
-    engine.listen(registry, store).await.unwrap();
+    // `listen` runs until the process exits, so run it in the
+    // background and exit once the first (only) task has a result,
+    // like `examples/custom_serializer.rs`.
+    let listen_store = store.clone();
+    let engine_task = tokio::spawn(async move {
+        tracing::info!("listening");
+        engine.listen(registry, listen_store).await.unwrap();
+    });
+
+    let wait_task = store.wait_result_typed::<DoubleTaskMeta>(task_id, None, None);
+
+    tokio::select! {
+        waited = wait_task => {
+            tracing::info!("Task completed with: {waited:?}");
+        },
+        engine = engine_task => {
+            tracing::info!("Engine stopped: {engine:?}");
+        }
+    }
 }
